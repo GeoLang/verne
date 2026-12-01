@@ -17,11 +17,12 @@ verne-core = { path = "../verne-core" }
 quick-xml = "0.41"
 serde_json = "1"
 thiserror = "2"
-gdal = { version = "0.19", optional = true }
+# gdal 0.19.0 on crates.io fails to compile against GDAL 3.13, the fix is only on master
+gdal = { git = "https://github.com/georust/gdal", rev = "c0a6266b987a2c2d44aea9956c2cae1ed71445cf", optional = true }
 # v7 so the ids an extraction mints sort by the moment it made them, which is
 # what ptolemy gives a feature it names itself
 uuid = { version = "1", features = ["v7"], optional = true }
-gdal-sys = { version = "0.12", optional = true }
+gdal-sys = { git = "https://github.com/georust/gdal", rev = "c0a6266b987a2c2d44aea9956c2cae1ed71445cf", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

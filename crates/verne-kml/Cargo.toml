@@ -11,7 +11,7 @@ description = "KML and KMZ inventory adapter for verne"
 verne-core = { path = "../verne-core" }
 quick-xml = "0.41"
 thiserror = "2"
-zip = { version = "8", default-features = false, features = [
+zip = { version = "9.0.5", default-features = false, features = [
     "deflate-flate2-zlib-rs",
 ] }
 

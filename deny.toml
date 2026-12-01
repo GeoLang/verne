@@ -2,7 +2,9 @@
 all-features = true
 
 [advisories]
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, and comes only through gdal, which requires it unconditionally in both the 0.19.0 release and georust/gdal master c0a6266b" },
+]
 
 [licenses]
 allow = [

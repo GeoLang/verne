@@ -3,6 +3,7 @@
 //! `open` gets at the document and fails if it cannot. `inventory` reads what
 //! is in it and fails rather than returning an empty list.
 
+use std::borrow::Cow;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
@@ -127,7 +128,10 @@ impl KmlSource {
 
 fn read_kmz(path: &Path, raw: Vec<u8>) -> Result<(String, Vec<ArchiveEntry>), KmlError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(raw))?;
-    let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+    let names = archive
+        .file_names()
+        .map(|name| name.map(Cow::into_owned))
+        .collect::<Result<Vec<String>, _>>()?;
     let document = names
         .iter()
         .find(|name| name.eq_ignore_ascii_case("doc.kml"))
@@ -148,11 +152,12 @@ fn read_kmz(path: &Path, raw: Vec<u8>) -> Result<(String, Vec<ArchiveEntry>), Km
     let mut entries = Vec::new();
     for index in 0..archive.len() {
         let entry = archive.by_index(index)?;
-        if entry.is_dir() || entry.name() == document {
+        let name = entry.name()?.into_owned();
+        if entry.is_dir() || name == document {
             continue;
         }
         entries.push(ArchiveEntry {
-            name: entry.name().to_string(),
+            name,
             bytes: entry.size(),
         });
     }

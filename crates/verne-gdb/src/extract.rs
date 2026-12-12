@@ -12,14 +12,16 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use geoplumb::elements::{
+    Cardinality, DomainKind, FieldDomain, RangeBound, RelatedTableType, Relationship,
+    RelationshipType, WrittenTable, write_filegdb_geopackage,
+};
 use verne_core::{
     AttachmentOp, DatasetPlan, ExtractionLog, GEOPACKAGE_FILE, Item, ItemKind, NewDataset,
     NewDomain, NewField, NewRelationship, NewSchema, NewSubtype, SIDECAR_FILE, Sidecar, Source,
 };
 
 use crate::features;
-use crate::geopackage;
-use crate::glue::{Domain, DomainKind, Relationship};
 use crate::scan::{self, Scan, Table};
 use crate::source::{GdbError, GdbSource};
 use crate::verdict;
@@ -41,7 +43,7 @@ impl GdbSource {
     /// touches it. The `operator` is recorded in the log, which is what makes
     /// an extraction accountable rather than anonymous.
     pub fn extract(&self, directory: &Path, operator: &str) -> Result<Extraction, GdbError> {
-        let scan = scan::scan(&self.dataset);
+        let scan = scan::scan(&self.geodatabase)?;
         let items = verdict::items(&scan);
         if items.is_empty() {
             return Err(GdbError::NothingFound);
@@ -62,26 +64,24 @@ impl GdbSource {
             .iter()
             .map(|plan| plan.source_table.as_str())
             .collect();
-        let layers =
-            geopackage::write(&self.dataset, &geopackage_path, &tables).map_err(|message| {
-                GdbError::Convert {
-                    path: geopackage_path.display().to_string(),
-                    message,
-                }
+        let written_tables = write_filegdb_geopackage(&self.geodatabase, &tables, &geopackage_path)
+            .map_err(|source| GdbError::Convert {
+                path: geopackage_path.display().to_string(),
+                source,
             })?;
-        for layer in &layers {
+        for written in &written_tables {
             let Some(plan) = datasets
                 .iter_mut()
-                .find(|plan| plan.source_table == layer.source_table)
+                .find(|plan| plan.source_table == written.name)
             else {
                 continue;
             };
-            plan.layer = Some(layer.name.clone());
-            conversions.push(geopackage_conversion(&scan, layer));
+            plan.layer = Some(written.name.clone());
+            conversions.push(geopackage_conversion(&scan, written));
         }
 
-        // the features again, in the form the loader posts: it builds without
-        // GDAL and cannot open the GeoPackage holding the same rows
+        // the features again, in the form the loader posts: it reads no
+        // GeoPackage, so it cannot open the one holding the same rows
         let owned: Vec<(String, String)> = datasets
             .iter()
             .map(|plan| (plan.source_table.clone(), plan.dataset.name.clone()))
@@ -90,7 +90,7 @@ impl GdbSource {
             .iter()
             .map(|(table, dataset)| (table.as_str(), dataset.as_str()))
             .collect();
-        let written = features::write(&self.dataset, &scan, directory, &named, operator)?;
+        let written = features::write(&self.geodatabase, &scan, directory, &named, operator)?;
         // every blob a geodatabase carries is an add: this path has no delta
         let attachments: Vec<AttachmentOp> = written
             .attachments
@@ -179,47 +179,27 @@ impl GdbSource {
 /// says about it. A GeoPackage is a good deal closer to a geodatabase than
 /// ptolemy is, so most of this is empty and the losses that stay are the ones
 /// worth naming.
-fn geopackage_conversion(scan: &Scan, layer: &geopackage::Layer) -> Conversion {
+fn geopackage_conversion(scan: &Scan, written: &WrittenTable) -> Conversion {
     let mut losses = Vec::new();
-    if layer.renamed() {
-        losses.push(format!(
-            "GDAL could not use {} as a GeoPackage table name and wrote the layer as {}, so the sidecar names the layer and not the source table",
-            layer.source_table, layer.name
-        ));
-    }
-    if !layer.dropped_fields.is_empty() {
-        losses.push(format!(
-            "the field{} {} are in the geodatabase and not in the layer that came out",
-            plural(layer.dropped_fields.len()),
-            layer.dropped_fields.join(", ")
-        ));
-    }
-    if let Some(table) = scan.table(&layer.source_table) {
-        if table.features.is_some_and(|count| count != layer.features) {
-            losses.push(format!(
-                "the geodatabase counts {} feature{} and the layer holds {}",
-                table.features.unwrap_or_default(),
-                plural(table.features.unwrap_or_default() as usize),
-                layer.features
-            ));
-        }
-        // OBJECTID is the feature id, not a field, so -preserve_fid is what
-        // keeps the numbers a relationship class is keyed on
-        if !table.fields.iter().any(|field| field.name == "OBJECTID") {
-            losses.push(
-                "OBJECTID is the geodatabase's feature id rather than a field, so it survives as the GeoPackage's fid and is not a column anything can be joined on by name".to_string(),
-            );
-        }
+    // OBJECTID is the feature id, not a field, so the GeoPackage keeps it as
+    // the fid that a relationship class is keyed on
+    if scan
+        .table(&written.name)
+        .is_some_and(|table| !table.fields.iter().any(|field| field.name == "OBJECTID"))
+    {
+        losses.push(
+            "OBJECTID is the geodatabase's feature id rather than a field, so it survives as the GeoPackage's fid and is not a column anything can be joined on by name".to_string(),
+        );
     }
     Conversion {
-        location: layer.source_table.clone(),
+        location: written.name.clone(),
         kind: ItemKind::FeatureCollection,
         detail: format!(
             "{} feature{}",
-            layer.features,
-            plural(layer.features as usize)
+            written.feature_count,
+            plural(written.feature_count as usize)
         ),
-        destination: Some(format!("{GEOPACKAGE_FILE} layer {}", layer.name)),
+        destination: Some(format!("{GEOPACKAGE_FILE} layer {}", written.name)),
         losses,
     }
 }
@@ -283,12 +263,12 @@ fn place_attachments(
     for relationship in scan
         .relationships
         .iter()
-        .filter(|held| held.related_table_type.as_deref() == Some("media"))
+        .filter(|held| held.related_table_type == RelatedTableType::Media)
     {
         let item = verdict::attachment_item(scan, relationship);
         let carried = written
             .iter()
-            .find(|file| Some(file.source_table.as_str()) == relationship.right_table.as_deref());
+            .find(|file| file.source_table == relationship.right_table_name);
         match carried {
             Some(file) if file.carried > 0 => {
                 placed.push((item, Placed::At(format!("attachments of {}", file.source_table))));
@@ -412,9 +392,7 @@ fn semantics_of(
         let Some(domain) = scan.domains.iter().find(|held| held.name == name) else {
             continue;
         };
-        if let Some(new) = new_domain(domain, &table.name, conversions) {
-            domains.push(new);
-        }
+        domains.push(new_domain(domain, &table.name, conversions));
     }
     (domains, subtypes_of(table, conversions))
 }
@@ -470,12 +448,8 @@ fn domains_used_by(table: &Table) -> Vec<String> {
     names
 }
 
-fn new_domain(
-    domain: &Domain,
-    dataset: &str,
-    conversions: &mut Vec<Conversion>,
-) -> Option<NewDomain> {
-    let (field_type, retyped) = verdict::domain_field_type(&domain.field_type);
+fn new_domain(domain: &FieldDomain, dataset: &str, conversions: &mut Vec<Conversion>) -> NewDomain {
+    let (field_type, retyped) = verdict::domain_field_type(domain.field_type);
     if let Some(loss) = retyped {
         conversions.push(Conversion {
             location: domain.name.clone(),
@@ -486,21 +460,28 @@ fn new_domain(
         });
     }
     match &domain.kind {
-        DomainKind::Coded(values) => Some(NewDomain::coded(
+        DomainKind::Coded(values) => NewDomain::coded(
             domain.name.clone(),
             field_type,
             values
                 .iter()
-                .map(|(code, label)| (code.clone(), label.clone())),
-        )),
-        DomainKind::Range { min, max } => Some(NewDomain::range(
+                .map(|value| (value.code.clone(), value.label.clone())),
+        ),
+        DomainKind::Range { minimum, maximum } => NewDomain::range(
             domain.name.clone(),
             field_type,
-            min.map(|bound| bound.value),
-            max.map(|bound| bound.value),
-        )),
-        // the report already calls a glob domain unsupported
-        DomainKind::Glob => None,
+            numeric_bound(minimum),
+            numeric_bound(maximum),
+        ),
+    }
+}
+
+fn numeric_bound(bound: &RangeBound) -> Option<f64> {
+    // ptolemy keeps range bounds as numbers, so a datetime bound leaves that end open
+    match bound {
+        RangeBound::Integer(value) => Some(f64::from(*value)),
+        RangeBound::Real(value) => Some(*value),
+        RangeBound::DateTime(_) => None,
     }
 }
 
@@ -621,7 +602,7 @@ fn relationship_classes(
     for relationship in scan
         .relationships
         .iter()
-        .filter(|held| held.related_table_type.as_deref() != Some("media"))
+        .filter(|held| held.related_table_type != RelatedTableType::Media)
     {
         let item = verdict::relationship_item(relationship);
         match new_relationship(relationship, plans) {
@@ -638,62 +619,36 @@ fn relationship_classes(
     classes
 }
 
-/// One class, with a many-to-one turned round.
-///
-/// ptolemy's cardinality is one of three and many-to-one is not among them, so
-/// the class is stored the other way about, which moves the key and the labels
-/// with it. The report already names this as the loss it is.
 fn new_relationship(
     relationship: &Relationship,
     plans: &[DatasetPlan],
 ) -> Result<NewRelationship, String> {
-    let reversed = relationship.cardinality == "many to one";
-    let (origin, destination) = if reversed {
-        (&relationship.right_table, &relationship.left_table)
-    } else {
-        (&relationship.left_table, &relationship.right_table)
-    };
-    let (origin, destination) = (side(origin, plans)?, side(destination, plans)?);
+    let origin = side(&relationship.left_table_name, plans)?;
+    let destination = side(&relationship.right_table_name, plans)?;
     // the key ptolemy wants is the one on the destination side that holds the
-    // origin's key, which is whichever field list belongs to that side
-    let keys = if reversed {
-        &relationship.left_fields
-    } else {
-        &relationship.right_fields
-    };
-    let key = keys.first().ok_or_else(|| {
+    // origin's key
+    let key = relationship.right_table_fields.first().ok_or_else(|| {
         format!(
-            "{} names no field on its {} side, and ptolemy's class is keyed on one",
-            relationship.name,
-            if reversed { "left" } else { "right" }
+            "{} names no field on its right side, and ptolemy's class is keyed on one",
+            relationship.name
         )
     })?;
-    let (forward, backward) = if reversed {
-        (&relationship.backward_label, &relationship.forward_label)
-    } else {
-        (&relationship.forward_label, &relationship.backward_label)
-    };
     Ok(NewRelationship {
         name: relationship.name.clone(),
         origin_dataset: origin,
         destination_dataset: destination,
         origin_foreign_key: key.clone(),
         cardinality: cardinality(relationship.cardinality).to_string(),
-        forward_label: forward.clone().unwrap_or_default(),
-        backward_label: backward.clone().unwrap_or_default(),
-        // an aggregation owns its destinations only in part and does not
-        // cascade a delete, so only a composite class sets the flag
-        is_composite: relationship.kind == "composite",
+        forward_label: relationship.forward_path_label.clone(),
+        backward_label: relationship.backward_path_label.clone(),
+        is_composite: relationship.relationship_type == RelationshipType::Composite,
     })
 }
 
 /// The dataset one side of a class names, refused when nothing was extracted
 /// for it: ptolemy takes two dataset ids and there is no id for a table that
 /// never became a dataset.
-fn side(table: &Option<String>, plans: &[DatasetPlan]) -> Result<String, String> {
-    let name = table
-        .as_deref()
-        .ok_or_else(|| "the class names no table on one side".to_string())?;
+fn side(name: &str, plans: &[DatasetPlan]) -> Result<String, String> {
     if plans.iter().any(|plan| plan.source_table == name) {
         Ok(name.to_string())
     } else {
@@ -703,12 +658,11 @@ fn side(table: &Option<String>, plans: &[DatasetPlan]) -> Result<String, String>
     }
 }
 
-fn cardinality(gdal: &str) -> &'static str {
-    match gdal {
-        "one to one" => "one_to_one",
-        "many to many" => "many_to_many",
-        // a many-to-one was turned round on the way here
-        _ => "one_to_many",
+fn cardinality(cardinality: Cardinality) -> &'static str {
+    match cardinality {
+        Cardinality::OneToOne => "one_to_one",
+        Cardinality::OneToMany => "one_to_many",
+        Cardinality::ManyToMany => "many_to_many",
     }
 }
 
@@ -719,37 +673,35 @@ fn cardinality(gdal: &str) -> &'static str {
 /// Every type is mapped here rather than left to ptolemy, which reads a name it
 /// does not know as `point` and says nothing about it.
 fn ptolemy_geometry(table: &Table) -> (&'static str, Vec<String>) {
-    use gdal::vector::OGRwkbGeometryType as Wkb;
-
-    let flat = crate::glue::flatten(table.geometry_code);
     let mut losses = Vec::new();
-    if flat.has_z {
+    let Some(geometry) = &table.geometry else {
+        // a table with no geometry still needs a name in the column
+        return ("geometry", losses);
+    };
+    if geometry.has_z {
         losses.push(
             "the class carries a Z ordinate and ptolemy's geometry_type names 2D shapes only, so the dataset does not declare it".to_string(),
         );
     }
-    if flat.has_m {
+    if geometry.has_m {
         losses.push(
             "the class carries an M ordinate and ptolemy's geometry_type names 2D shapes only, so the dataset does not declare it".to_string(),
         );
     }
-    let name = match flat.code {
-        Wkb::wkbPoint => "point",
-        Wkb::wkbLineString => "linestring",
-        Wkb::wkbPolygon => "polygon",
-        Wkb::wkbMultiPoint => "multipoint",
-        Wkb::wkbMultiLineString => "multilinestring",
-        Wkb::wkbMultiPolygon => "multipolygon",
-        Wkb::wkbGeometryCollection => "geometrycollection",
-        // a table with no geometry still needs a name in the column; anything
-        // else is a shape ptolemy has no narrower word for
+    let name = match geometry.kind {
+        Some("Point") => "point",
+        Some("Line String") => "linestring",
+        Some("Polygon") => "polygon",
+        Some("Multi Point") => "multipoint",
+        Some("Multi Line String") => "multilinestring",
+        Some("Multi Polygon") => "multipolygon",
+        Some("Geometry Collection") => "geometrycollection",
+        // anything else is a shape ptolemy has no narrower word for
         _ => {
-            if table.geometry.is_some() {
-                losses.push(format!(
-                    "{} is a shape ptolemy has no name for, so the dataset is declared as holding any geometry",
-                    table.geometry.as_deref().unwrap_or("the geometry")
-                ));
-            }
+            losses.push(format!(
+                "{} is a shape ptolemy has no name for, so the dataset is declared as holding any geometry",
+                geometry.ogr_name()
+            ));
             "geometry"
         }
     };
@@ -786,45 +738,28 @@ mod tests {
             .collect()
     }
 
-    fn relationship(cardinality: &'static str) -> Relationship {
+    fn relationship(cardinality: Cardinality) -> Relationship {
         Relationship {
             name: "pads_wells".into(),
+            left_table_name: "pads".into(),
+            right_table_name: "wells".into(),
+            mapping_table_name: None,
+            left_table_fields: vec!["well_id".into()],
+            right_table_fields: vec!["OBJECTID".into()],
+            left_mapping_table_fields: Vec::new(),
+            right_mapping_table_fields: Vec::new(),
             cardinality,
-            kind: "association",
-            related_table_type: Some("features".into()),
-            left_table: Some("pads".into()),
-            right_table: Some("wells".into()),
-            left_fields: vec!["well_id".into()],
-            right_fields: vec!["OBJECTID".into()],
-            mapping_table: None,
-            forward_label: Some("sits on well".into()),
-            backward_label: Some("has pads".into()),
+            relationship_type: RelationshipType::Association,
+            related_table_type: RelatedTableType::Features,
+            forward_path_label: "sits on well".into(),
+            backward_path_label: "has pads".into(),
         }
-    }
-
-    /// OpenFileGDB will not write a many-to-one class, so this is the one path
-    /// no fixture can reach: ptolemy has no such cardinality, and the report
-    /// already says the class has to be stored the other way about. Storing it
-    /// that way moves the key and the labels with it.
-    #[test]
-    fn a_many_to_one_class_is_turned_round() {
-        let plans = plans(&["pads", "wells"]);
-        let class = new_relationship(&relationship("many to one"), &plans).expect("turned round");
-
-        assert_eq!(class.origin_dataset, "wells");
-        assert_eq!(class.destination_dataset, "pads");
-        assert_eq!(class.cardinality, "one_to_many");
-        // the key ptolemy wants is the one on whichever table is now the
-        // destination, which is pads
-        assert_eq!(class.origin_foreign_key, "well_id");
-        assert_eq!(class.forward_label, "has pads");
-        assert_eq!(class.backward_label, "sits on well");
     }
 
     #[test]
     fn an_ordinary_class_keeps_its_sides() {
         let plans = plans(&["pads", "wells"]);
-        let class = new_relationship(&relationship("one to many"), &plans).expect("kept");
+        let class = new_relationship(&relationship(Cardinality::OneToMany), &plans).expect("kept");
 
         assert_eq!(class.origin_dataset, "pads");
         assert_eq!(class.destination_dataset, "wells");
@@ -832,22 +767,17 @@ mod tests {
         assert_eq!(class.forward_label, "sits on well");
     }
 
-    /// ptolemy's flag is composite or not, and GDAL's kind is one of three.
-    /// An aggregation is the one that fits neither: it is a part-ownership
-    /// that does not cascade a delete, so it is sent as not composite and the
-    /// report says what that leaves out.
     #[test]
     fn only_a_composite_kind_sets_the_flag() {
         let plans = plans(&["pads", "wells"]);
-        let carried = |kind: &'static str| {
-            let mut held = relationship("one to many");
-            held.kind = kind;
+        let carried = |kind: RelationshipType| {
+            let mut held = relationship(Cardinality::OneToMany);
+            held.relationship_type = kind;
             new_relationship(&held, &plans).expect("kept").is_composite
         };
 
-        assert!(carried("composite"));
-        assert!(!carried("aggregation"));
-        assert!(!carried("association"));
+        assert!(carried(RelationshipType::Composite));
+        assert!(!carried(RelationshipType::Association));
     }
 
     /// ptolemy's class names two dataset ids, and a table that never became a
@@ -855,7 +785,8 @@ mod tests {
     #[test]
     fn a_class_naming_a_table_with_no_dataset_is_refused() {
         let plans = plans(&["pads"]);
-        let refused = new_relationship(&relationship("one to many"), &plans).expect_err("refused");
+        let refused =
+            new_relationship(&relationship(Cardinality::OneToMany), &plans).expect_err("refused");
         assert!(
             refused.contains("wells is not one of the tables"),
             "{refused}"
@@ -864,7 +795,7 @@ mod tests {
 
     #[test]
     fn a_many_to_many_class_keeps_its_cardinality() {
-        assert_eq!(cardinality("many to many"), "many_to_many");
-        assert_eq!(cardinality("one to one"), "one_to_one");
+        assert_eq!(cardinality(Cardinality::ManyToMany), "many_to_many");
+        assert_eq!(cardinality(Cardinality::OneToOne), "one_to_one");
     }
 }

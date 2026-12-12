@@ -11,15 +11,10 @@ description = "Command line inventory of third-party geospatial sources"
 name = "verne"
 path = "src/main.rs"
 
-[features]
-# Off by default: GDAL is a system library, and the KML side needs none.
-default = []
-gdb = ["dep:verne-gdb", "verne-gdb/gdal"]
-
 [dependencies]
 verne-core = { path = "../verne-core" }
 verne-arcgis = { path = "../verne-arcgis" }
 verne-kml = { path = "../verne-kml" }
 verne-load = { path = "../verne-load" }
-verne-gdb = { path = "../verne-gdb", optional = true }
+verne-gdb = { path = "../verne-gdb" }
 clap = { version = "4", features = ["derive"] }

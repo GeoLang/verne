@@ -1,8 +1,7 @@
 //! Extracting a feature service into a form ptolemy accepts.
 //!
-//! The same contract as the gdb extraction, minus the GeoPackage: writing one
-//! is GDAL's work and this crate has none, so the feature files and the
-//! sidecar are the whole of what lands on disk. Nothing here decides whether
+//! The same contract as the gdb extraction, minus the GeoPackage, so the
+//! feature files and the sidecar are the whole of what lands on disk. Nothing here decides whether
 //! a thing can be carried: that was decided in `verdict.rs`, and the log
 //! restates the verdict rather than forming a second opinion.
 //!

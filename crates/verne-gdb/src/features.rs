@@ -1,11 +1,11 @@
 //! The features and the attachment blobs, written beside the GeoPackage in the
 //! form the loader posts.
 //!
-//! The loader builds without GDAL and has to stay that way, so it cannot open
-//! the GeoPackage that holds the same features. What it gets instead is one
+//! The loader reads no GeoPackage, so it cannot open the one that holds the
+//! same features. What it gets instead is one
 //! file of JSON lines per dataset, each line an insert operation of ptolemy's
 //! commit route, and one file per attachment blob. Writing them here is where
-//! the field types, the WKB and the identifiers are decided, by GDAL, once.
+//! the field types, the WKB and the identifiers are decided, once.
 //!
 //! Feature ids are minted here rather than by ptolemy. That is what lets an
 //! attachment name the feature it belongs to: the load never reads anything
@@ -15,7 +15,7 @@
 //!
 //! ptolemy's commit reads every geometry it is sent as EPSG:4326 and stores no
 //! other reference, so what goes into these files is transformed into 4326 by
-//! GDAL first. The GeoPackage is not: a GeoPackage holds any reference, and it
+//! geoplumb first. The GeoPackage is not: a GeoPackage holds any reference, and it
 //! is the file a reader keeps, so reprojecting it would be a loss taken for
 //! nothing. The two differ on purpose and the log says so against every class
 //! it is true of.
@@ -27,14 +27,15 @@ use std::collections::BTreeMap;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use gdal::Dataset;
-use gdal::spatial_ref::{AxisMappingStrategy, CoordTransform, SpatialRef};
-use gdal::vector::{Feature, FieldValue, Layer, LayerAccess};
+use geoplumb::caps::Crs;
+use geoplumb::elements::filegdb::{FieldValue, Row, Shape};
+use geoplumb::elements::{
+    FileGdbTable, Geodatabase, RelatedTableType, Relationship, ShapeTransform,
+};
 use verne_core::{
     ATTACHMENTS_DIR, FEATURES_DIR, GEOPACKAGE_FILE, MAX_FEATURE_BYTES, NewAttachment, NewFeature,
 };
 
-use crate::glue::Relationship;
 use crate::scan::{Scan, Table, TableRole};
 use crate::source::GdbError;
 
@@ -92,7 +93,7 @@ pub struct Written {
 /// `tables` is the source tables that became datasets, paired with the dataset
 /// name each one is created under, in the order the plans hold them.
 pub fn write(
-    source: &Dataset,
+    source: &Geodatabase,
     scan: &Scan,
     directory: &Path,
     tables: &[(&str, &str)],
@@ -159,22 +160,22 @@ pub struct Media {
 pub fn media_relationships(scan: &Scan, tables: &[(&str, &str)]) -> Vec<Media> {
     scan.relationships
         .iter()
-        .filter(|held| held.related_table_type.as_deref() == Some("media"))
+        .filter(|held| held.related_table_type == RelatedTableType::Media)
         .filter_map(|held| media(held, tables))
         .collect()
 }
 
 fn media(relationship: &Relationship, tables: &[(&str, &str)]) -> Option<Media> {
-    let feature_table = relationship.left_table.clone()?;
-    if !tables.iter().any(|(table, _)| *table == feature_table) {
+    let feature_table = &relationship.left_table_name;
+    if !tables.iter().any(|(table, _)| table == feature_table) {
         return None;
     }
     Some(Media {
         relationship: relationship.name.clone(),
-        feature_table,
-        attach_table: relationship.right_table.clone()?,
-        feature_key: relationship.left_fields.first()?.clone(),
-        attach_key: relationship.right_fields.first()?.clone(),
+        feature_table: feature_table.clone(),
+        attach_table: relationship.right_table_name.clone(),
+        feature_key: relationship.left_table_fields.first()?.clone(),
+        attach_key: relationship.right_table_fields.first()?.clone(),
     })
 }
 
@@ -185,10 +186,10 @@ enum Projection {
     /// Nothing to transform: the layer is already EPSG:4326, or holds no
     /// geometry at all.
     Straight,
-    /// Every geometry through this, by GDAL. Named so the log can say what it
-    /// came out of, with how the original's reference will be stated on each
-    /// insert, or None when GDAL could not state it at all.
-    Through(Box<CoordTransform>, String, Option<OriginalRef>),
+    /// Every geometry through this. Named so the log can say what it came out
+    /// of, with how the original's reference will be stated on each insert, or
+    /// None when it could not be stated at all.
+    Through(Box<ShapeTransform>, String, Option<OriginalRef>),
     /// These features cannot go to ptolemy, and this is why.
     Refused(String),
 }
@@ -208,40 +209,33 @@ enum OriginalRef {
 /// verne cannot state must not be committed as though it could: on a projected
 /// source that is metres or feet read as longitude, which is not a small error
 /// but a meaningless one.
-fn projection(layer: &Layer<'_>, table: &Table) -> Projection {
-    if table.geometry.is_none() {
+fn projection(table: &Table) -> Projection {
+    let Some(geometry) = &table.geometry else {
         return Projection::Straight;
-    }
-    let Some(mut from) = layer.spatial_ref() else {
+    };
+    let Some(from) = &geometry.crs else {
         return Projection::Refused(format!(
             "{} names no spatial reference, so there is nothing to transform out of, and ptolemy would read the coordinates as EPSG:4326 degrees whatever they are; none were written and they are in the GeoPackage as they stand",
             table.name
         ));
     };
-    let named = from.name().unwrap_or_else(|| "an unnamed reference".into());
+    let named = table
+        .crs
+        .clone()
+        .unwrap_or_else(|| "an unnamed reference".into());
     if table.srid == Some(PTOLEMY_SRID as i32) {
         return Projection::Straight;
     }
-    let Ok(mut to) = SpatialRef::from_epsg(PTOLEMY_SRID) else {
-        return Projection::Refused(format!(
-            "GDAL could not build EPSG:{PTOLEMY_SRID} to transform {named} into, so nothing was written"
-        ));
-    };
-    // both ends in x/y order, so what GDAL is handed and what it gives back are
-    // easting/northing and longitude/latitude rather than the axis order the
-    // authority declares
-    from.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
-    to.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
     // decided before the transform is built: the original's reference is a
-    // fact about the source, not about whether GDAL can leave it
+    // fact about the source, not about whether it can be transformed
     let original = match table.srid {
         Some(code) => Some(OriginalRef::Code(code)),
-        None => wkt2(&from).map(OriginalRef::Wkt),
+        None => geometry.wkt2().ok().flatten().map(OriginalRef::Wkt),
     };
-    match CoordTransform::new(&from, &to) {
+    match ShapeTransform::new(from, &Crs::wgs84()) {
         Ok(transform) => Projection::Through(Box::new(transform), named, original),
         Err(error) => Projection::Refused(format!(
-            "GDAL knows no transformation from {named} to EPSG:{PTOLEMY_SRID} ({error}), and ptolemy stores geometry as {PTOLEMY_SRID} and nothing else, so none of these features were written; they are in the GeoPackage in their own reference"
+            "geoplumb knows no transformation from {named} to EPSG:{PTOLEMY_SRID} ({error}), and ptolemy stores geometry as {PTOLEMY_SRID} and nothing else, so none of these features were written; they are in the GeoPackage in their own reference"
         )),
     }
 }
@@ -249,24 +243,16 @@ fn projection(layer: &Layer<'_>, table: &Table) -> Projection {
 /// One table's rows as insert operations, and the keys of the features that
 /// came out when the caller asked for them.
 fn write_table(
-    source: &Dataset,
+    source: &Geodatabase,
     table: &Table,
     directory: &Path,
     key_field: Option<&str>,
 ) -> Result<(FeatureFile, Option<BTreeMap<String, String>>), GdbError> {
-    let mut layer = source
-        .layer_by_name(&table.name)
-        .map_err(|error| GdbError::Features {
-            table: table.name.clone(),
-            message: error.to_string(),
-        })?;
-    // the GeoPackage was written from these same layers and left every cursor
-    // at the end of its table, so without this the file comes out empty
-    layer.reset_feature_reading();
+    let stored = open_table(source, &table.name)?;
 
     // decided before a file is opened: a refused table gets no feature file
     // rather than an empty one, so the sidecar names nothing for it
-    let (transform, transformed_from, original_ref) = match projection(&layer, table) {
+    let (transform, transformed_from, original_ref) = match projection(table) {
         Projection::Straight => (None, None, None),
         Projection::Through(transform, named, original) => (Some(transform), Some(named), original),
         Projection::Refused(reason) => {
@@ -315,21 +301,21 @@ fn write_table(
 
     let mut minted = key_field.map(|_| BTreeMap::new());
     let mut tally = Tally::default();
-    for feature in layer.features() {
+    for row in stored.rows() {
+        let row = row.map_err(|error| GdbError::Features {
+            table: table.name.clone(),
+            message: error.to_string(),
+        })?;
         tally.read += 1;
         let id = uuid::Uuid::now_v7().to_string();
-        let (geometry, native) = match feature.geometry() {
-            Some(shape) => match wkb_hex(shape, transform.as_deref()) {
-                Ok(hex) => {
-                    let native = match &original_ref {
-                        Some(_) => wkb_hex(shape, None).ok(),
-                        None => None,
-                    };
-                    (hex, native)
+        let (geometry, native) = match &row.shape {
+            Some(shape) => match working_copy(shape, transform.as_deref()) {
+                Ok(working) => {
+                    let native = original_ref.as_ref().map(|_| hex(&shape.to_iso_wkb()));
+                    (hex(&working.to_iso_wkb()), native)
                 }
-                // a geometry GDAL will not transform or will not export is
-                // still a row, and the row is carried with the shape left out
-                // rather than dropped
+                // a geometry that will not transform is still a row, and the
+                // row is carried with the shape left out rather than dropped
                 Err(_) => {
                     tally.unwritable += 1;
                     (EMPTY_GEOMETRY.to_string(), None)
@@ -342,7 +328,7 @@ fn write_table(
         };
         let mut properties = serde_json::Map::new();
         for (index, name, declared) in &readable {
-            if let Some(value) = json_value(&feature, *index, declared) {
+            if let Some(value) = json_value(&row.values[*index], declared) {
                 properties.insert((*name).to_string(), value);
             }
         }
@@ -373,7 +359,7 @@ fn write_table(
         // only a feature that was written may be attached to, so the key goes
         // in after the size check and not before
         if let (Some(minted), Some(key)) = (minted.as_mut(), key_field)
-            && let Some(key) = feature_key(&feature, key)
+            && let Some(key) = feature_key(table, &row, key)
         {
             minted.insert(key, id);
         }
@@ -433,13 +419,13 @@ fn feature_losses(
     if let Some(from) = transformed_from {
         losses.push(match original {
             Some(OriginalRef::Code(code)) => format!(
-                "every geometry here was transformed out of {from} into EPSG:{PTOLEMY_SRID} by GDAL, because that is the working reference ptolemy serves. the untransformed original rides on each insert as EPSG:{code} and ptolemy keeps it beside the working copy, and {GEOPACKAGE_FILE} keeps the whole class in {from} as well"
+                "every geometry here was transformed out of {from} into EPSG:{PTOLEMY_SRID} by geoplumb, because that is the working reference ptolemy serves. the untransformed original rides on each insert as EPSG:{code} and ptolemy keeps it beside the working copy, and {GEOPACKAGE_FILE} keeps the whole class in {from} as well"
             ),
             Some(OriginalRef::Wkt(_)) => format!(
-                "every geometry here was transformed out of {from} into EPSG:{PTOLEMY_SRID} by GDAL, because that is the working reference ptolemy serves. no single EPSG code names {from}, so the untransformed original rides on each insert with the reference's full WKT definition, ptolemy keeps both beside the working copy, and {GEOPACKAGE_FILE} keeps the whole class in {from} as well"
+                "every geometry here was transformed out of {from} into EPSG:{PTOLEMY_SRID} by geoplumb, because that is the working reference ptolemy serves. no single EPSG code names {from}, so the untransformed original rides on each insert with the reference's full WKT definition, ptolemy keeps both beside the working copy, and {GEOPACKAGE_FILE} keeps the whole class in {from} as well"
             ),
             None => format!(
-                "every geometry here was transformed out of {from} into EPSG:{PTOLEMY_SRID} by GDAL, because that is the working reference ptolemy serves. GDAL could not state {from} as an EPSG code or as WKT, so the original could not be sent beside the working copy and {GEOPACKAGE_FILE} is the only file keeping the class in {from}"
+                "every geometry here was transformed out of {from} into EPSG:{PTOLEMY_SRID} by geoplumb, because that is the working reference ptolemy serves. {from} could not be stated as an EPSG code or as WKT, so the original could not be sent beside the working copy and {GEOPACKAGE_FILE} is the only file keeping the class in {from}"
             ),
         });
     }
@@ -454,7 +440,7 @@ fn feature_losses(
     }
     if tally.unwritable > 0 {
         losses.push(format!(
-            "GDAL would not export the geometry of {}, which were written with an empty geometry collection in its place",
+            "the geometry of {} could not be transformed, and they were written with an empty geometry collection in its place",
             of_rows(tally.unwritable, tally.read)
         ));
     }
@@ -487,107 +473,64 @@ fn of_rows(some: usize, all: usize) -> String {
 /// A value that will not fit the declared type is left out rather than sent as
 /// something else: ptolemy validates a commit against the schema, and a column
 /// arriving as the wrong type would fail the whole batch.
-fn json_value(feature: &Feature<'_>, index: usize, declared: &str) -> Option<serde_json::Value> {
-    let value = feature.field(index).ok()??;
+fn json_value(value: &FieldValue, declared: &str) -> Option<serde_json::Value> {
     let json = match value {
-        FieldValue::StringValue(text) => serde_json::Value::String(text),
-        FieldValue::IntegerValue(number) => serde_json::Value::from(number),
-        FieldValue::Integer64Value(number) => serde_json::Value::from(number),
-        FieldValue::RealValue(number) => serde_json::Number::from_f64(number)
+        FieldValue::Null | FieldValue::Binary(_) => return None,
+        FieldValue::Integer(number) => serde_json::Value::from(*number),
+        FieldValue::Real(number) => serde_json::Number::from_f64(*number)
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),
-        FieldValue::StringListValue(values) => serde_json::Value::from(values),
-        FieldValue::IntegerListValue(values) => serde_json::Value::from(values),
-        FieldValue::Integer64ListValue(values) => serde_json::Value::from(values),
-        FieldValue::RealListValue(values) => serde_json::Value::from(values),
-        FieldValue::DateValue(date) => serde_json::Value::String(date.to_string()),
-        FieldValue::DateTimeValue(instant) => serde_json::Value::String(instant.to_string()),
+        FieldValue::Text(text)
+        | FieldValue::Date(text)
+        | FieldValue::Time(text)
+        | FieldValue::DateTime(text) => serde_json::Value::String(text.clone()),
     };
     let fits = match declared {
         "string" => json.is_string(),
         "integer" => json.is_i64() || json.is_u64(),
         "float" => json.is_number(),
-        "array" => json.is_array(),
         _ => false,
     };
     fits.then_some(json)
 }
 
+fn value_text(value: &FieldValue) -> Option<String> {
+    match value {
+        FieldValue::Null | FieldValue::Binary(_) => None,
+        FieldValue::Integer(number) => Some(number.to_string()),
+        FieldValue::Real(number) => Some(number.to_string()),
+        FieldValue::Text(text)
+        | FieldValue::Date(text)
+        | FieldValue::Time(text)
+        | FieldValue::DateTime(text) => Some(text.clone()),
+    }
+}
+
+fn field_value<'a>(table: &Table, row: &'a Row, name: &str) -> Option<&'a FieldValue> {
+    let index = table
+        .fields
+        .iter()
+        .position(|field| field.name.eq_ignore_ascii_case(name))?;
+    Some(&row.values[index])
+}
+
 /// The value a relationship class keys a feature on. `OBJECTID` is the
-/// geodatabase's feature id and not a column, so it is read off the feature
-/// itself unless the table really does have a column of that name.
-fn feature_key(feature: &Feature<'_>, field: &str) -> Option<String> {
-    match feature.field_index(field) {
-        Ok(index) => feature.field_as_string(index).ok()?,
-        Err(_) => feature.fid().map(|fid| fid.to_string()),
+/// geodatabase's feature id and not a column, so it is read off the row itself
+/// unless the table really does have a column of that name.
+fn feature_key(table: &Table, row: &Row, field: &str) -> Option<String> {
+    match field_value(table, row, field) {
+        Some(value) => value_text(value),
+        None => Some(row.object_id.to_string()),
     }
 }
 
-/// A geometry as hex WKB, in the ISO encoding, which is what says Z and M in
-/// the type code rather than in a flag PostGIS would have to guess at.
-///
-/// With a transform the geometry is cloned and the clone transformed, because
-/// the one the feature holds is the source's and this file writes nothing back
-/// to the source. georust/gdal wraps neither call, so both are the C API.
-fn wkb_hex(
-    geometry: &gdal::vector::Geometry,
-    transform: Option<&CoordTransform>,
-) -> Result<String, ()> {
-    let Some(transform) = transform else {
-        return unsafe { export_wkb(geometry.c_geometry()) };
-    };
-    unsafe {
-        let clone = gdal_sys::OGR_G_Clone(geometry.c_geometry());
-        if clone.is_null() {
-            return Err(());
-        }
-        let moved = gdal_sys::OGR_G_Transform(clone, transform.to_c_hct());
-        let out = if moved == gdal_sys::OGRErr::OGRERR_NONE {
-            export_wkb(clone)
-        } else {
-            Err(())
-        };
-        gdal_sys::OGR_G_DestroyGeometry(clone);
-        out
-    }
-}
-
-/// # Safety
-/// `handle` must be a live geometry.
-unsafe fn export_wkb(handle: gdal_sys::OGRGeometryH) -> Result<String, ()> {
-    unsafe {
-        let size = gdal_sys::OGR_G_WkbSizeEx(handle);
-        if size == 0 {
-            return Err(());
-        }
-        let mut bytes = vec![0u8; size];
-        let result = gdal_sys::OGR_G_ExportToIsoWkb(
-            handle,
-            gdal_sys::OGRwkbByteOrder::wkbNDR,
-            bytes.as_mut_ptr(),
-        );
-        if result != gdal_sys::OGRErr::OGRERR_NONE {
-            return Err(());
-        }
-        Ok(hex(&bytes))
-    }
-}
-
-/// The reference as WKT2, the encoding that can say everything a compound
-/// reference is. Wraps `OSRExportToWktEx`, which georust/gdal does not, the
-/// same way the WKB export below wraps its C call.
-fn wkt2(reference: &SpatialRef) -> Option<String> {
-    let format = c"FORMAT=WKT2_2019";
-    let options: [*const std::ffi::c_char; 2] = [format.as_ptr(), std::ptr::null()];
-    let mut raw: *mut std::ffi::c_char = std::ptr::null_mut();
-    unsafe {
-        let result = gdal_sys::OSRExportToWktEx(reference.to_c_hsrs(), &mut raw, options.as_ptr());
-        if result != gdal_sys::OGRErr::OGRERR_NONE || raw.is_null() {
-            return None;
-        }
-        let wkt = std::ffi::CStr::from_ptr(raw).to_string_lossy().into_owned();
-        gdal_sys::VSIFree(raw.cast());
-        (!wkt.trim().is_empty()).then_some(wkt)
+fn working_copy(
+    shape: &Shape,
+    transform: Option<&ShapeTransform>,
+) -> geoplumb::error::Result<Shape> {
+    match transform {
+        Some(transform) => transform.apply(shape),
+        None => Ok(shape.clone()),
     }
 }
 
@@ -601,12 +544,19 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
+fn open_table(source: &Geodatabase, name: &str) -> Result<FileGdbTable, GdbError> {
+    source.table(name).map_err(|error| GdbError::Features {
+        table: name.to_string(),
+        message: error.to_string(),
+    })
+}
+
 // ─── Attachments ────────────────────────────────────────────────────
 
 /// What one pass over the blob tables needs, so writing one is a method with
 /// the link and its keys rather than a function with eight arguments.
 struct Blobs<'a> {
-    source: &'a Dataset,
+    source: &'a Geodatabase,
     scan: &'a Scan,
     directory: &'a Path,
     operator: &'a str,
@@ -635,14 +585,7 @@ impl Blobs<'_> {
             ));
             return Ok(file);
         };
-        let mut layer =
-            source
-                .layer_by_name(&link.attach_table)
-                .map_err(|error| GdbError::Features {
-                    table: link.attach_table.clone(),
-                    message: error.to_string(),
-                })?;
-        layer.reset_feature_reading();
+        let stored = open_table(source, &link.attach_table)?;
         let relative_dir = format!("{ATTACHMENTS_DIR}/{}", file_name(&link.attach_table));
         let blob_dir = directory.join(&relative_dir);
         std::fs::create_dir_all(&blob_dir).map_err(|source| GdbError::Write {
@@ -652,23 +595,27 @@ impl Blobs<'_> {
 
         let mut unresolved = 0usize;
         let mut empty = 0usize;
-        for (row, feature) in layer.features().enumerate() {
-            let key = feature
-                .field_index(&link.attach_key)
-                .ok()
-                .and_then(|index| feature.field_as_string(index).ok().flatten());
+        for (index, row) in stored.rows().enumerate() {
+            let row = row.map_err(|error| GdbError::Features {
+                table: link.attach_table.clone(),
+                message: error.to_string(),
+            })?;
+            let key = field_value(table, &row, &link.attach_key).and_then(value_text);
             let Some(feature_id) = key.as_deref().and_then(|key| keys.get(key)) else {
                 unresolved += 1;
                 continue;
             };
-            let Some(bytes) = binary_field(&feature, DATA_COLUMN) else {
-                empty += 1;
-                continue;
+            let bytes = match field_value(table, &row, DATA_COLUMN) {
+                Some(FieldValue::Binary(bytes)) if !bytes.is_empty() => bytes,
+                _ => {
+                    empty += 1;
+                    continue;
+                }
             };
-            let name = string_field(&feature, NAME_COLUMN)
-                .unwrap_or_else(|| format!("{}-{row}", link.attach_table));
-            let blob = format!("{relative_dir}/{row}-{}", file_name(&name));
-            std::fs::write(directory.join(&blob), &bytes).map_err(|source| GdbError::Write {
+            let name = string_field(table, &row, NAME_COLUMN)
+                .unwrap_or_else(|| format!("{}-{index}", link.attach_table));
+            let blob = format!("{relative_dir}/{index}-{}", file_name(&name));
+            std::fs::write(directory.join(&blob), bytes).map_err(|source| GdbError::Write {
                 path: blob.clone(),
                 source,
             })?;
@@ -676,9 +623,9 @@ impl Blobs<'_> {
                 dataset: dataset.to_string(),
                 feature_id: feature_id.clone(),
                 name,
-                content_type: string_field(&feature, CONTENT_TYPE_COLUMN),
+                content_type: string_field(table, &row, CONTENT_TYPE_COLUMN),
                 file: blob,
-                metadata: row_metadata(&feature, table, &link.attach_table),
+                metadata: row_metadata(&row, table, &link.attach_table),
                 created_by: operator.to_string(),
                 // a geodatabase is always extracted whole, so nothing pairs a
                 // later change to this blob with the copy that was loaded
@@ -710,45 +657,27 @@ impl Blobs<'_> {
 ///
 /// ptolemy's attachment holds the bytes, a name, a content type and a size and
 /// nothing else, so the row's own identifiers go here or nowhere.
-fn row_metadata(feature: &Feature<'_>, table: &Table, source_table: &str) -> serde_json::Value {
+fn row_metadata(row: &Row, table: &Table, source_table: &str) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     map.insert(
         "source_table".to_string(),
         serde_json::Value::String(source_table.to_string()),
     );
-    for (index, field) in table.fields.iter().enumerate() {
-        if field.name == DATA_COLUMN || field.kind == "Binary" {
+    for (field, value) in table.fields.iter().zip(&row.values) {
+        if field.name == DATA_COLUMN {
             continue;
         }
-        if let Ok(Some(text)) = feature.field_as_string(index) {
+        if let Some(text) = value_text(value) {
             map.insert(field.name.clone(), serde_json::Value::String(text));
         }
     }
     serde_json::Value::Object(map)
 }
 
-fn string_field(feature: &Feature<'_>, name: &str) -> Option<String> {
-    let index = feature.field_index(name).ok()?;
-    let text = feature.field_as_string(index).ok()??;
-    if text.is_empty() { None } else { Some(text) }
-}
-
-/// A binary column's bytes. georust/gdal has no wrapper for one, and it is the
-/// only thing in an attachment table worth reading.
-fn binary_field(feature: &Feature<'_>, name: &str) -> Option<Vec<u8>> {
-    let index = feature.field_index(name).ok()?;
-    unsafe {
-        let handle = feature.c_feature();
-        if gdal_sys::OGR_F_IsFieldSetAndNotNull(handle, index as i32) == 0 {
-            return None;
-        }
-        let mut length: i32 = 0;
-        let bytes = gdal_sys::OGR_F_GetFieldAsBinary(handle, index as i32, &mut length);
-        if bytes.is_null() || length <= 0 {
-            return None;
-        }
-        Some(std::slice::from_raw_parts(bytes as *const u8, length as usize).to_vec())
-    }
+fn string_field(table: &Table, row: &Row, name: &str) -> Option<String> {
+    field_value(table, row, name)
+        .and_then(value_text)
+        .filter(|text| !text.is_empty())
 }
 
 // ─── Names ──────────────────────────────────────────────────────────

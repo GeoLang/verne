@@ -6,6 +6,16 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- 2026-12-12: `verne-gdb` reads a `.gdb` with geoplumb's file geodatabase
+  reader and writes `features.gpkg` with geoplumb's GeoPackage writer, in place
+  of GDAL, and is always built. `verne-cli`'s `gdb` feature and `verne-gdb`'s
+  `gdal` feature are gone, and building needs cmake for the libjpeg-turbo that
+  geoplumb links, not GDAL. The report names geoplumb where it named GDAL and
+  OpenFileGDB. Datetimes in the feature files are ISO 8601 text such as
+  `1951-02-02T01:01:01+00:00`, where GDAL's form was `1951-02-02 01:01:01
+  +00:00`. A range domain on a datetime field prints its bounds, where it
+  printed `open to open`. A table the reader refuses, such as a compressed
+  one, fails the inventory naming it, where GDAL left it out of the listing.
 - 2026-09-16: a layer's metadata record is reported `unsupported`, not
   `approximated`, in both the geodatabase and the ArcGIS inventories. Nothing
   verne writes carries dataset metadata, so ptolemy's description, source,

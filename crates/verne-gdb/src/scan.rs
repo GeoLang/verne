@@ -1,11 +1,10 @@
 //! One pass over the geodatabase, tallying what it holds. No verdicts here.
 
-use gdal::Dataset;
-use gdal::vector::sql::Dialect;
-use gdal::vector::{LayerAccess, field_type_to_name, geometry_type_to_name};
+use geoplumb::elements::filegdb::GeometryDefinition;
+use geoplumb::elements::{FieldDomain, Geodatabase, Relationship};
 
 use crate::definition::{self, Definition};
-use crate::glue;
+use crate::source::GdbError;
 
 /// Definition roots verne inventories in a row of their own, so anything else
 /// in the catalogue is an item it cannot interpret.
@@ -44,25 +43,28 @@ pub struct Field {
 pub struct Table {
     pub name: String,
     pub role: TableRole,
-    /// Geometry type as GDAL names it, absent for a table without geometry.
-    pub geometry: Option<String>,
-    /// The raw OGR type behind `geometry`, `wkbNone` for a table without one.
-    /// An extraction maps this rather than the display name, which is prose.
-    pub geometry_code: gdal::vector::OGRwkbGeometryType::Type,
+    /// Absent for a table without geometry.
+    pub geometry: Option<GeometryDefinition>,
     /// EPSG code of the layer's spatial reference. Absent when the layer has
     /// none, or has one no authority names.
     pub srid: Option<i32>,
-    /// The name of that spatial reference. A layer can have a reference GDAL
-    /// can transform out of and no EPSG code for it, so this is what says
+    /// The name of that spatial reference. A layer can have a reference that
+    /// can be transformed out of and no EPSG code for it, so this is what says
     /// whether there is a reference at all; `srid` only says whether EPSG
     /// names it.
     pub crs: Option<String>,
-    pub features: Option<u64>,
+    pub features: u64,
     pub fields: Vec<Field>,
     /// What the Esri definition blob says about it.
     pub definition: Definition,
     /// Whether the layer carries an ISO or FGDC metadata record.
     pub metadata: bool,
+}
+
+impl Table {
+    pub fn geometry_name(&self) -> Option<String> {
+        self.geometry.as_ref().map(GeometryDefinition::ogr_name)
+    }
 }
 
 /// An entry in the geodatabase catalogue that verne has no reader for, kept so
@@ -78,8 +80,8 @@ pub struct CatalogItem {
 #[derive(Debug, Default)]
 pub struct Scan {
     pub tables: Vec<Table>,
-    pub domains: Vec<glue::Domain>,
-    pub relationships: Vec<glue::Relationship>,
+    pub domains: Vec<FieldDomain>,
+    pub relationships: Vec<Relationship>,
     pub catalog: Vec<CatalogItem>,
 }
 
@@ -124,63 +126,64 @@ impl Scan {
     }
 }
 
-pub fn scan(dataset: &Dataset) -> Scan {
+pub fn scan(geodatabase: &Geodatabase) -> Result<Scan, GdbError> {
     let mut scan = Scan::default();
-    for layer in dataset.layers() {
-        let name = layer.name();
-        let defn = layer.defn();
-        let geometry_type = defn.geometry_type();
-        let fields = defn
-            .fields()
-            .enumerate()
-            .map(|(index, field)| Field {
-                name: field.name(),
-                alias: alias(&field),
-                kind: field_type_to_name(field.field_type()),
-                domain: glue::field_domain_name(&layer, index),
-                not_null: !field.is_nullable(),
+    for name in geodatabase.all_tables() {
+        let table = geodatabase.table(&name).map_err(|source| GdbError::Table {
+            table: name.clone(),
+            source,
+        })?;
+        let fields = table
+            .fields
+            .iter()
+            .map(|field| Field {
+                name: field.name.clone(),
+                alias: field.alias.clone().filter(|alias| *alias != field.name),
+                kind: field.ogr_type().to_string(),
+                domain: field.domain.clone(),
+                not_null: !field.nullable,
             })
             .collect();
+        let crs = table
+            .geometry
+            .as_ref()
+            .and_then(|geometry| geometry.crs.as_ref());
+        let crs_name = table
+            .geometry
+            .as_ref()
+            .and_then(|geometry| geometry.crs_name())
+            .map(str::to_string);
+        let role = role(&name);
+        // only a user table has a definition worth reading: a system table has
+        // none in the catalogue
+        let (definition, metadata) = match role {
+            TableRole::User => (
+                geodatabase
+                    .layer_definition(&name)
+                    .map(definition::parse)
+                    .unwrap_or_default(),
+                geodatabase
+                    .layer_metadata(&name)
+                    .is_some_and(|record| !record.trim().is_empty()),
+            ),
+            TableRole::System | TableRole::Attachment => (Definition::default(), false),
+        };
         scan.tables.push(Table {
-            role: role(&name),
-            name,
-            geometry: match geometry_type {
-                gdal::vector::OGRwkbGeometryType::wkbNone => None,
-                other => Some(geometry_type_to_name(other)),
-            },
-            geometry_code: geometry_type,
-            srid: epsg(defn),
-            crs: crs(defn),
-            // a count GDAL would have to walk the table for is not worth it
-            features: layer.try_feature_count(),
+            srid: crs
+                .and_then(|crs| crs.epsg())
+                .and_then(|code| i32::try_from(code).ok()),
+            crs: crs_name,
+            features: table.row_count() as u64,
             fields,
-            definition: Definition::default(),
-            metadata: false,
+            definition,
+            metadata,
+            geometry: table.geometry,
+            role,
+            name,
         });
     }
-    // the definition and the metadata record come back through special SQL,
-    // which needs the layer's name rather than the layer. Only a user table has
-    // a definition worth reading: a system table's comes back empty.
-    for index in 0..scan.tables.len() {
-        if scan.tables[index].role != TableRole::User {
-            continue;
-        }
-        let name = scan.tables[index].name.clone();
-        let definition = special_sql(dataset, &format!("GetLayerDefinition {name}"))
-            .map(|xml| definition::parse(&xml))
-            .unwrap_or_default();
-        scan.tables[index].metadata = special_sql(dataset, &format!("GetLayerMetadata {name}"))
-            .is_some_and(|record| !record.trim().is_empty());
-        scan.tables[index].definition = definition;
-    }
-    scan.domains = glue::domain_names(dataset)
-        .iter()
-        .filter_map(|name| glue::domain(dataset, name))
-        .collect();
-    scan.relationships = glue::relationship_names(dataset)
-        .iter()
-        .filter_map(|name| glue::relationship(dataset, name))
-        .collect();
+    scan.domains = geodatabase.domains();
+    scan.relationships = geodatabase.relationships();
     // the catalogue holds a row for everything above, domains included, so
     // anything already inventoried under its own name is not an item verne
     // failed to read
@@ -195,35 +198,8 @@ pub fn scan(dataset: &Dataset) -> Scan {
                 .map(|relationship| relationship.name.as_str()),
         )
         .collect();
-    scan.catalog = catalog(dataset, &inventoried);
-    scan
-}
-
-/// The EPSG code of a layer's spatial reference. Only EPSG counts: ptolemy's
-/// srid is a code in that authority and nothing else, so a reference from
-/// another authority is no code at all rather than one silently reused.
-fn epsg(defn: &gdal::vector::Defn) -> Option<i32> {
-    let spatial_ref = defn.geom_fields().next()?.spatial_ref().ok()?;
-    if spatial_ref.auth_name().as_deref() != Some("EPSG") {
-        return None;
-    }
-    spatial_ref.auth_code().ok()
-}
-
-/// The name of a layer's spatial reference, whatever authority it comes from.
-/// A layer with no geometry, or with geometry and no reference, has none.
-fn crs(defn: &gdal::vector::Defn) -> Option<String> {
-    defn.geom_fields().next()?.spatial_ref().ok()?.name()
-}
-
-/// GDAL returns the field name again when a field has no alias.
-fn alias(field: &gdal::vector::Field<'_>) -> Option<String> {
-    let alias = field.alternative_name();
-    if alias.is_empty() || alias == field.name() {
-        None
-    } else {
-        Some(alias)
-    }
+    scan.catalog = catalog(geodatabase, &inventoried);
+    Ok(scan)
 }
 
 fn role(name: &str) -> TableRole {
@@ -236,42 +212,23 @@ fn role(name: &str) -> TableRole {
     }
 }
 
-/// One value out of a special SQL statement such as `GetLayerDefinition`.
-fn special_sql(dataset: &Dataset, statement: &str) -> Option<String> {
-    let mut result = dataset
-        .execute_sql(statement, None, Dialect::DEFAULT)
-        .ok()??;
-    let feature = result.features().next()?;
-    feature.field_as_string(0).ok()?
-}
-
 /// Catalogue entries verne has no reader for, by the root element of their
-/// definition. A geodatabase without a readable catalogue yields none.
-fn catalog(dataset: &Dataset, inventoried: &[&str]) -> Vec<CatalogItem> {
-    let Ok(mut items) = dataset.layer_by_name("GDB_Items") else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for feature in items.features() {
-        let Some(xml) = named_field(&feature, "Definition") else {
-            continue;
-        };
-        let Some(kind) = definition::root_element(&xml) else {
-            continue;
-        };
-        if INTERPRETED_ROOTS.contains(&kind.as_str()) {
-            continue;
-        }
-        let name = named_field(&feature, "Name").unwrap_or_default();
-        if inventoried.contains(&name.as_str()) {
-            continue;
-        }
-        out.push(CatalogItem { name, kind });
-    }
-    out
-}
-
-fn named_field(feature: &gdal::vector::Feature<'_>, name: &str) -> Option<String> {
-    let index = feature.field_index(name).ok()?;
-    feature.field_as_string(index).ok()?
+/// definition.
+fn catalog(geodatabase: &Geodatabase, inventoried: &[&str]) -> Vec<CatalogItem> {
+    geodatabase
+        .items()
+        .iter()
+        .filter_map(|item| {
+            let kind = definition::root_element(item.definition.as_deref()?)?;
+            if INTERPRETED_ROOTS.contains(&kind.as_str())
+                || inventoried.contains(&item.name.as_str())
+            {
+                return None;
+            }
+            Some(CatalogItem {
+                name: item.name.clone(),
+                kind,
+            })
+        })
+        .collect()
 }

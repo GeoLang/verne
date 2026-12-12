@@ -3,7 +3,9 @@ all-features = true
 
 [advisories]
 ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, and comes only through gdal, which requires it unconditionally in both the 0.19.0 release and georust/gdal master c0a6266b" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, and comes through geoplumb's las, arrow and object_store" },
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, and comes only through geoplumb's zarrs" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained, and comes only through geoplumb's object_store" },
 ]
 
 [licenses]
@@ -45,5 +47,14 @@ highlight = "all"
 unknown-registry = "deny"
 unknown-git = "warn"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = ["https://github.com/georust/gdal"]
+allow-git = [
+    "https://github.com/GeoLang/geoplumb.git",
+    "https://github.com/GeoLang/terrano.git",
+    "https://github.com/GeoLang/projicio.git",
+    "https://github.com/GeoLang/nubis.git",
+    "https://github.com/GeoLang/topoi.git",
+    "https://github.com/GeoLang/jung.git",
+    "https://github.com/GeoLang/copc-rust.git",
+    "https://github.com/GeoLang/geotiff-reader",
+]
 

@@ -1,9 +1,12 @@
 //! Turning the scan into verdicts. Every judgement about what GeoLang can hold
 //! is in this file, so it can be argued with in one place.
 
+use geoplumb::elements::{
+    Cardinality, DomainFieldType, DomainKind, FieldDomain, MergePolicy, RangeBound,
+    RelatedTableType, Relationship, SplitPolicy,
+};
 use verne_core::{Item, ItemKind, Losses, Target, Verdict};
 
-use crate::glue::{Domain, DomainKind, Relationship};
 use crate::scan::{Scan, Table, TableRole};
 
 /// Where anything that belongs to the geodatabase rather than to one table is
@@ -80,14 +83,14 @@ fn drawn_classes(scan: &Scan, items: &mut Vec<Item>) {
             ItemKind::Styling,
             format!("{kind} graphics"),
             Verdict::unsupported(
-                "the text, font, symbol and placement of an annotation or dimension class sit in a class extension that GDAL does not read, so verne cannot see them at all; jung places labels itself from the text and an anchor, so a per-feature graphic placed by hand has nothing to be carried into either",
+                "the text, font, symbol and placement of an annotation or dimension class sit in a class extension that geoplumb does not read, so verne cannot see them at all; jung places labels itself from the text and an anchor, so a per-feature graphic placed by hand has nothing to be carried into either",
             ),
         ));
     }
 }
 
-/// Esri subtypes go to ptolemy's subtypes table. GDAL does not model them, so
-/// they come out of the layer definition XML.
+/// Esri subtypes go to ptolemy's subtypes table. geoplumb does not model
+/// them, so they come out of the layer definition XML.
 fn subtypes(scan: &Scan, items: &mut Vec<Item>) {
     items.extend(scan.user_tables().filter_map(subtype_item));
 }
@@ -146,15 +149,16 @@ pub fn subtype_item(table: &Table) -> Option<Item> {
 
 /// ptolemy's name for the field type a domain applies to, and what is lost
 /// where its three names do not reach.
-pub fn domain_field_type(gdal: &str) -> (&'static str, Option<String>) {
-    match gdal {
-        "String" => ("string", None),
-        "Integer" | "Integer64" => ("integer", None),
-        "Real" => ("float", None),
-        other => (
+pub fn domain_field_type(field_type: DomainFieldType) -> (&'static str, Option<String>) {
+    match field_type {
+        DomainFieldType::String => ("string", None),
+        DomainFieldType::Int16 | DomainFieldType::Int32 => ("integer", None),
+        DomainFieldType::Float32 | DomainFieldType::Float64 => ("float", None),
+        DomainFieldType::DateTime | DomainFieldType::Binary => (
             "string",
             Some(format!(
-                "the domain constrains a {other} field, and ptolemy's domains are documented as constraining a string, an integer or a float, so it was recorded as a string"
+                "the domain constrains a {} field, and ptolemy's domains are documented as constraining a string, an integer or a float, so it was recorded as a string",
+                field_type.ogr_type()
             )),
         ),
     }
@@ -167,15 +171,15 @@ pub fn domain_field_type(gdal: &str) -> (&'static str, Option<String>) {
 /// names: a domain's column is documented as holding one of three, while a
 /// schema field is a six-variant enum ptolemy rejects an unknown name for. Both
 /// are here because both are statements about what the platform can say.
-pub fn schema_field_type(gdal: &str) -> (&'static str, Option<String>) {
-    match gdal {
+pub fn schema_field_type(kind: &str) -> (&'static str, Option<String>) {
+    match kind {
         "String" => ("string", None),
-        "Integer" | "Integer64" => ("integer", None),
-        "Real" => ("float", None),
+        "Integer" | "Integer(Int16)" | "Integer64" => ("integer", None),
+        "Real" | "Real(Float32)" => ("float", None),
         "Date" | "Time" | "DateTime" => (
             "string",
             Some(format!(
-                "a {gdal} column, and ptolemy's schema field types are string, integer, float, boolean, array and object with nothing temporal among them, so it is declared a string and only the format of the text says it is a {gdal}"
+                "a {kind} column, and ptolemy's schema field types are string, integer, float, boolean, array and object with nothing temporal among them, so it is declared a string and only the format of the text says it is a {kind}"
             )),
         ),
         "Binary" => (
@@ -183,12 +187,6 @@ pub fn schema_field_type(gdal: &str) -> (&'static str, Option<String>) {
             Some(
                 "a Binary column, and ptolemy has no field type for bytes, so the schema declares a string; the bytes themselves are a separate matter, reported with the table".to_string(),
             ),
-        ),
-        "IntegerList" | "Integer64List" | "RealList" | "StringList" => (
-            "array",
-            Some(format!(
-                "a {gdal} column, and ptolemy's array field type says nothing about what is in the array, so the element type is not declared"
-            )),
         ),
         other => (
             "string",
@@ -220,33 +218,21 @@ fn attachments(scan: &Scan, items: &mut Vec<Item>) {
 /// extraction asks for the verdict on the thing it just wrote rather than
 /// guessing which row it was.
 pub fn attachment_item(scan: &Scan, relationship: &Relationship) -> Item {
-    let table = relationship
-        .right_table
-        .as_deref()
-        .and_then(|name| scan.table(name));
+    let table = scan.table(&relationship.right_table_name);
     let mut detail = format!(
         "{}: attachments on {}",
-        relationship.name,
-        relationship
-            .left_table
-            .as_deref()
-            .unwrap_or("an unnamed table")
+        relationship.name, relationship.left_table_name
     );
     if let Some(table) = table {
         detail.push_str(&format!(
-            ", held in {} ({})",
+            ", held in {} ({} row{})",
             table.name,
-            match table.features {
-                Some(count) => format!("{count} row{}", plural_u64(count)),
-                None => "row count not read".to_string(),
-            }
+            table.features,
+            plural_u64(table.features)
         ));
     }
     Item::new(
-        relationship
-            .right_table
-            .clone()
-            .unwrap_or_else(|| relationship.name.clone()),
+        relationship.right_table_name.clone(),
         ItemKind::EmbeddedResource,
         detail,
         verdict_for(Target::Ptolemy, attachment_losses(table)),
@@ -291,7 +277,7 @@ fn orphan_attachments(scan: &Scan, items: &mut Vec<Item>) {
         .relationships
         .iter()
         .filter(is_media)
-        .filter_map(|relationship| relationship.right_table.as_deref())
+        .map(|relationship| relationship.right_table_name.as_str())
         .collect();
     items.extend(
         scan.tables
@@ -308,11 +294,9 @@ pub fn orphan_attachment_item(table: &Table) -> Item {
         table.name.clone(),
         ItemKind::EmbeddedResource,
         format!(
-            "attachment table with no relationship pointing at it{}",
-            match table.features {
-                Some(count) => format!(", {count} row{}", plural_u64(count)),
-                None => String::new(),
-            }
+            "attachment table with no relationship pointing at it, {} row{}",
+            table.features,
+            plural_u64(table.features)
         ),
         Verdict::approximated(
             Target::Ptolemy,
@@ -324,7 +308,7 @@ pub fn orphan_attachment_item(table: &Table) -> Item {
 }
 
 fn is_media(relationship: &&Relationship) -> bool {
-    relationship.related_table_type.as_deref() == Some("media")
+    relationship.related_table_type == RelatedTableType::Media
 }
 
 /// An ISO or FGDC record on a layer, which verne does not read.
@@ -341,7 +325,7 @@ fn layer_metadata(scan: &Scan, items: &mut Vec<Item>) {
     }
 }
 
-/// Catalogue items GDAL reads no definition for. Naming them is the whole of
+/// Catalogue items geoplumb reads no definition for. Naming them is the whole of
 /// what verne can do here.
 fn catalog(scan: &Scan, items: &mut Vec<Item>) {
     for item in &scan.catalog {
@@ -372,7 +356,7 @@ fn catalog(scan: &Scan, items: &mut Vec<Item>) {
             ItemKind::DataModel,
             format!("{named} ({})", item.kind),
             Verdict::unsupported(
-                "GDAL's OpenFileGDB driver reads no definition for this kind of item, so verne can name it and nothing else; what it holds cannot be judged from what the driver gives",
+                "geoplumb's file geodatabase reader reads no definition for this kind of item, so verne can name it and nothing else; what it holds cannot be judged from what the reader gives",
             ),
         ));
     }
@@ -406,13 +390,10 @@ pub fn table_item(table: &Table) -> Item {
 }
 
 fn detail(table: &Table) -> String {
-    let mut detail = match (&table.geometry, table.features) {
-        (Some(geometry), Some(count)) => {
-            format!("{geometry}, {count} feature{}", plural_u64(count))
-        }
-        (Some(geometry), None) => geometry.clone(),
-        (None, Some(count)) => format!("table, {count} row{}", plural_u64(count)),
-        (None, None) => "table".to_string(),
+    let count = table.features;
+    let mut detail = match table.geometry_name() {
+        Some(geometry) => format!("{geometry}, {count} feature{}", plural_u64(count)),
+        None => format!("table, {count} row{}", plural_u64(count)),
     };
     detail.push_str(&format!(
         ", {} field{}",
@@ -530,10 +511,10 @@ fn reprojection_losses(table: &Table) -> Vec<String> {
     };
     vec![match table.srid {
         Some(code) => format!(
-            "ptolemy serves geometry as EPSG:4326, so the working copy of this class is transformed out of {named} by GDAL before it is committed. every vertex of that copy is recomputed rather than carried across, and a change of datum is only as good as the transformation PROJ finds for the pair and the grids it has installed. the coordinates as recorded ride on each insert as EPSG:{code} and are stored beside the working copy, read back exactly by feature, so the transform costs the copy every query serves and not the record"
+            "ptolemy serves geometry as EPSG:4326, so the working copy of this class is transformed out of {named} by geoplumb before it is committed. every vertex of that copy is recomputed rather than carried across, and a change of datum is only as good as the transformation projicio finds for the pair. the coordinates as recorded ride on each insert as EPSG:{code} and are stored beside the working copy, read back exactly by feature, so the transform costs the copy every query serves and not the record"
         ),
         None => format!(
-            "ptolemy serves geometry as EPSG:4326, so the working copy of this class is transformed out of {named} by GDAL before it is committed. every vertex of that copy is recomputed rather than carried across, and a change of datum is only as good as the transformation PROJ finds for the pair and the grids it has installed. no single EPSG code names this reference, so the coordinates as recorded ride on each insert with the reference's full WKT definition and are stored beside the working copy, read back exactly by feature"
+            "ptolemy serves geometry as EPSG:4326, so the working copy of this class is transformed out of {named} by geoplumb before it is committed. every vertex of that copy is recomputed rather than carried across, and a change of datum is only as good as the transformation projicio finds for the pair. no single EPSG code names this reference, so the coordinates as recorded ride on each insert with the reference's full WKT definition and are stored beside the working copy, read back exactly by feature"
         ),
     }]
 }
@@ -546,24 +527,22 @@ fn domains(scan: &Scan, items: &mut Vec<Item>) {
 
 /// The row for one domain. The scan is needed as well as the domain: which
 /// fields are bound to it is part of both the detail and the loss.
-pub fn domain_item(scan: &Scan, domain: &Domain) -> Item {
+pub fn domain_item(scan: &Scan, domain: &FieldDomain) -> Item {
     let users = scan.domain_users(&domain.name);
-    let verdict = match &domain.kind {
-        DomainKind::Glob => Verdict::unsupported(
-            "a glob domain constrains a field by pattern, and ptolemy's domains are a coded list or a numeric range; OpenFileGDB refuses to read one, so this came from another driver",
-        ),
-        _ => verdict_for(Target::Ptolemy, domain_losses(domain, &users)),
-    };
     Item::new(
         ROOT,
         ItemKind::AttributeSchema,
         domain_detail(domain, &users),
-        verdict,
+        verdict_for(Target::Ptolemy, domain_losses(domain, &users)),
     )
 }
 
-fn domain_detail(domain: &Domain, users: &[String]) -> String {
-    let mut detail = format!("Domain \"{}\" ({})", domain.name, domain.field_type);
+fn domain_detail(domain: &FieldDomain, users: &[String]) -> String {
+    let mut detail = format!(
+        "Domain \"{}\" ({})",
+        domain.name,
+        domain.field_type.ogr_type()
+    );
     match &domain.kind {
         DomainKind::Coded(values) if values.is_empty() => {
             // a coded domain that constrains a field to nothing is a real thing
@@ -575,19 +554,17 @@ fn domain_detail(domain: &Domain, users: &[String]) -> String {
         DomainKind::Coded(values) => {
             let listed: Vec<String> = values
                 .iter()
-                .map(|(code, label)| format!("{code}={label}"))
+                .map(|value| format!("{}={}", value.code, value.label))
                 .collect();
             detail.push_str(&format!(", coded: {}", listed.join(", ")));
         }
-        DomainKind::Range { min, max } => {
-            let end = |bound: &Option<crate::glue::Bound>| match bound {
-                Some(bound) if bound.inclusive => format!("{}", bound.value),
-                Some(bound) => format!("{} exclusive", bound.value),
-                None => "open".to_string(),
-            };
-            detail.push_str(&format!(", range: {} to {}", end(min), end(max)));
+        DomainKind::Range { minimum, maximum } => {
+            detail.push_str(&format!(
+                ", range: {} to {}",
+                bound_text(minimum),
+                bound_text(maximum)
+            ));
         }
-        DomainKind::Glob => detail.push_str(", glob"),
     }
     if !users.is_empty() {
         detail.push_str(&format!(", used by {}", users.join(", ")));
@@ -595,7 +572,15 @@ fn domain_detail(domain: &Domain, users: &[String]) -> String {
     detail
 }
 
-fn domain_losses(domain: &Domain, users: &[String]) -> Vec<String> {
+fn bound_text(bound: &RangeBound) -> String {
+    match bound {
+        RangeBound::Integer(value) => value.to_string(),
+        RangeBound::Real(value) => value.to_string(),
+        RangeBound::DateTime(value) => value.to_string(),
+    }
+}
+
+fn domain_losses(domain: &FieldDomain, users: &[String]) -> Vec<String> {
     let mut losses = Vec::new();
     if !users.is_empty() {
         losses.push(format!(
@@ -604,37 +589,30 @@ fn domain_losses(domain: &Domain, users: &[String]) -> Vec<String> {
             if users.len() == 1 { "is" } else { "are" }
         ));
     }
-    if let Some(description) = &domain.description {
+    if !domain.description.is_empty() {
         losses.push(format!(
-            "the description (\"{description}\") has a column in ptolemy's domains table, but the create route does not take one, so it cannot be written through the API"
+            "the description (\"{}\") has a column in ptolemy's domains table, but the create route does not take one, so it cannot be written through the API",
+            domain.description
         ));
     }
-    for (policy, what) in [
-        (domain.split_policy, "split"),
-        (domain.merge_policy, "merge"),
-    ] {
-        if policy != "default value" {
-            losses.push(format!(
-                "the {what} policy ({policy}) says what happens to the value when a feature is {}, and ptolemy's domains table has no column for it",
-                if what == "split" { "split" } else { "merged" }
-            ));
-        }
+    let policy_loss = |what: &str, policy: String, done: &str| {
+        format!(
+            "the {what} policy ({policy}) says what happens to the value when a feature is {done}, and ptolemy's domains table has no column for it"
+        )
+    };
+    if domain.split_policy != SplitPolicy::DefaultValue {
+        losses.push(policy_loss(
+            "split",
+            domain.split_policy.to_string(),
+            "split",
+        ));
     }
-    if let DomainKind::Range { min, max } = &domain.kind {
-        let exclusive = [min, max]
-            .iter()
-            .filter_map(|bound| bound.as_ref())
-            .any(|bound| !bound.inclusive);
-        if exclusive {
-            losses.push(
-                "an end of the range is excluded, and ptolemy keeps range_min and range_max with no flag for whether an end is part of the range".to_string(),
-            );
-        }
-        if domain.field_type == "Integer64" {
-            losses.push(
-                "ptolemy keeps the bounds as double precision, so a 64-bit bound past 2^53 does not come back exact".to_string(),
-            );
-        }
+    if domain.merge_policy != MergePolicy::DefaultValue {
+        losses.push(policy_loss(
+            "merge",
+            domain.merge_policy.to_string(),
+            "merged",
+        ));
     }
     losses
 }
@@ -663,26 +641,35 @@ pub fn relationship_item(relationship: &Relationship) -> Item {
 }
 
 fn relationship_detail(relationship: &Relationship) -> String {
-    let side = |table: &Option<String>, fields: &[String]| match (table, fields.first()) {
-        (Some(table), Some(field)) => format!("{table}.{field}"),
-        (Some(table), None) => table.clone(),
-        (None, _) => "unnamed".to_string(),
+    let side = |table: &str, fields: &[String]| match fields.first() {
+        Some(field) => format!("{table}.{field}"),
+        None => table.to_string(),
     };
     let mut detail = format!(
         "{}: {} -> {}, {}, {}",
         relationship.name,
-        side(&relationship.left_table, &relationship.left_fields),
-        side(&relationship.right_table, &relationship.right_fields),
+        side(
+            &relationship.left_table_name,
+            &relationship.left_table_fields
+        ),
+        side(
+            &relationship.right_table_name,
+            &relationship.right_table_fields
+        ),
         relationship.cardinality,
-        relationship.kind,
+        relationship.relationship_type,
     );
-    if let Some(mapping) = &relationship.mapping_table {
+    if let Some(mapping) = &relationship.mapping_table_name {
         detail.push_str(&format!(", through {mapping}"));
     }
-    let labels: Vec<&str> = [&relationship.forward_label, &relationship.backward_label]
-        .iter()
-        .filter_map(|label| label.as_deref())
-        .collect();
+    let labels: Vec<&str> = [
+        &relationship.forward_path_label,
+        &relationship.backward_path_label,
+    ]
+    .into_iter()
+    .map(String::as_str)
+    .filter(|label| !label.is_empty())
+    .collect();
     if !labels.is_empty() {
         detail.push_str(&format!(", labels \"{}\"", labels.join("\" / \"")));
     }
@@ -694,31 +681,21 @@ fn relationship_losses(relationship: &Relationship) -> Vec<String> {
         format!(
             "the class keys the origin on {}, and ptolemy's create route takes only the destination key: origin_primary_key stays at its default of 'id', so the origin key cannot be said through the API",
             relationship
-                .left_fields
+                .left_table_fields
                 .first()
                 .map(String::as_str)
                 .unwrap_or("its own key field")
         ),
-        "GDAL's relationship model has no rules, key type or notification direction, so verne cannot say whether this class carries any of them".to_string(),
+        "geoplumb's relationship model has no rules, key type or notification direction, so verne cannot say whether this class carries any of them".to_string(),
     ];
-    if relationship.kind == "aggregation" {
-        losses.push(
-            "this is an aggregation class, where the origin owns what hangs off it in part and deleting it does not cascade; ptolemy's is_composite is the whole of what it says about ownership, and it is created as not composite, so the partial ownership cannot be said".to_string(),
-        );
-    }
-    if relationship.cardinality == "many to many" {
+    if relationship.cardinality == Cardinality::ManyToMany {
         losses.push(format!(
             "a many-to-many class relates through {}, and ptolemy relates through relationship_records keyed by feature id, so any attribute on the mapping table has nowhere to go",
             relationship
-                .mapping_table
+                .mapping_table_name
                 .as_deref()
                 .unwrap_or("an intermediate table")
         ));
-    }
-    if relationship.cardinality == "many to one" {
-        losses.push(
-            "ptolemy's cardinality column is documented as one_to_one, one_to_many or many_to_many, so a many-to-one class has to be turned round and stored the other way about".to_string(),
-        );
     }
     losses
 }
@@ -750,17 +727,20 @@ fn system_tables(scan: &Scan, items: &mut Vec<Item>) {
 
 #[cfg(test)]
 mod tests {
-    use super::domain_detail;
-    use crate::glue::{Domain, DomainKind};
+    use geoplumb::elements::{
+        CodedValue, DomainFieldType, DomainKind, FieldDomain, MergePolicy, SplitPolicy,
+    };
 
-    fn domain(kind: DomainKind) -> Domain {
-        Domain {
+    use super::domain_detail;
+
+    fn domain(kind: DomainKind) -> FieldDomain {
+        FieldDomain {
             name: "Area Event Type".to_string(),
-            description: None,
-            field_type: "Integer".to_string(),
+            description: String::new(),
+            field_type: DomainFieldType::Int32,
             kind,
-            split_policy: "default value",
-            merge_policy: "default value",
+            split_policy: SplitPolicy::DefaultValue,
+            merge_policy: MergePolicy::DefaultValue,
         }
     }
 
@@ -776,7 +756,10 @@ mod tests {
 
     #[test]
     fn a_coded_domain_still_lists_the_values_it_has() {
-        let values = vec![("53700".to_string(), "Area of Complex Channels".to_string())];
+        let values = vec![CodedValue {
+            code: "53700".to_string(),
+            label: "Area of Complex Channels".to_string(),
+        }];
         let detail = domain_detail(&domain(DomainKind::Coded(values)), &[]);
 
         assert!(

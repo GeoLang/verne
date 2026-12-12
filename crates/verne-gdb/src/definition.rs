@@ -1,9 +1,8 @@
-//! The Esri layer definition XML, which GDAL hands back whole and does not
-//! interpret. Subtypes and the annotation flag live only here.
+//! The Esri layer definition XML, which the reader hands back whole and does
+//! not interpret. Subtypes and the annotation flag live only here.
 //!
-//! No GDAL in this module, so it builds and is tested without the `gdal`
-//! feature. Element names follow Esri's geodatabase XML schema, which is what
-//! the `GDB_Items.Definition` blob holds.
+//! Element names follow Esri's geodatabase XML schema, which is what the
+//! `GDB_Items.Definition` blob holds.
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -64,7 +63,7 @@ impl Definition {
 }
 
 /// Parse what verne needs out of a layer definition. A definition verne cannot
-/// read is not an error: GDAL returns an empty one for a system table.
+/// read is not an error.
 pub fn parse(xml: &str) -> Definition {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);

@@ -1,4 +1,4 @@
-//! The layer definition parser, which needs no GDAL: GDAL cannot write Esri
+//! The layer definition parser. GDAL, which writes the fixtures, cannot write Esri
 //! subtypes or an annotation class, so these snippets are written by hand to
 //! Esri's geodatabase XML schema. The surrounding shape is what GDAL itself
 //! returned for a real fixture.

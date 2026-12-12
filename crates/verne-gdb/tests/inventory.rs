@@ -1,7 +1,6 @@
-//! Verdicts on a geodatabase built by GDAL itself. These were checked against
+//! Verdicts on a geodatabase built by GDAL. These were checked against
 //! the real GeoLang components, so a change here is a claim about what a
 //! component can hold.
-#![cfg(feature = "gdal")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,7 +9,7 @@ use verne_core::{Item, ItemKind, Outcome, Source, Verdict};
 use verne_gdb::GdbSource;
 
 /// Build the fixture with the GDAL python bindings. The tests read what GDAL
-/// wrote, so nothing here can claim a capability the driver does not have.
+/// wrote, so nothing here can claim a capability GDAL's writer does not have.
 fn fixture(dir: &Path) -> PathBuf {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -20,7 +19,7 @@ fn fixture(dir: &Path) -> PathBuf {
         .arg(&script)
         .arg(&path)
         .output()
-        .expect("python3 runs; the gdal feature's tests need the GDAL python bindings");
+        .expect("python3 runs; the fixture needs the GDAL python bindings");
     assert!(
         out.status.success(),
         "fixture.py failed: {}",
@@ -341,7 +340,7 @@ fn a_metadata_record_is_carried_as_catalogue_fields() {
 }
 
 #[test]
-fn an_item_gdal_cannot_read_is_named_and_nothing_more() {
+fn an_item_geoplumb_cannot_read_is_named_and_nothing_more() {
     let dir = tempfile::tempdir().expect("tempdir");
     let items = inventory(&fixture(dir.path()));
 
@@ -349,7 +348,7 @@ fn an_item_gdal_cannot_read_is_named_and_nothing_more() {
     assert_eq!(topology.location, "Water_Topology");
     assert_eq!(topology.verdict.outcome(), Outcome::Unsupported);
 
-    // a domain is read through the C API, so it is not an item verne failed on
+    // a domain is read by geoplumb, so it is not an item verne failed on
     assert!(
         !items
             .iter()

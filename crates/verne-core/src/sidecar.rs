@@ -39,11 +39,9 @@ pub const GEOPACKAGE_FILE: &str = "features.gpkg";
 /// Where the per-dataset feature files go, one line of JSON per feature.
 ///
 /// The features are in the GeoPackage as well, and this is a second copy of
-/// them. The loader builds without GDAL and must stay that way, so it cannot
-/// open the GeoPackage; reading one with a SQLite crate instead would mean
-/// verne decoding the GeoPackage geometry header and re-deriving each column's
-/// JSON type from SQLite's dynamic one, which is GDAL's work done a second time
-/// and by hand. The cost of the copy is disk: an extraction directory holds
+/// them. The loader reads no GeoPackage; reading one with a SQLite crate would
+/// mean decoding the GeoPackage geometry header and re-deriving each column's
+/// JSON type from SQLite's dynamic one, which the extraction has already done. The cost of the copy is disk: an extraction directory holds
 /// every feature twice.
 pub const FEATURES_DIR: &str = "features";
 

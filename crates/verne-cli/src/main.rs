@@ -288,21 +288,10 @@ fn is_geodatabase(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("gdb"))
 }
 
-#[cfg(feature = "gdb")]
 fn geodatabase(path: &Path) -> Result<Report, Box<dyn std::error::Error>> {
     Ok(Report::build(&verne_gdb::GdbSource::open(path)?)?)
 }
 
-#[cfg(not(feature = "gdb"))]
-fn geodatabase(path: &Path) -> Result<Report, Box<dyn std::error::Error>> {
-    Err(format!(
-        "{} is a file geodatabase, and this verne was built without the gdb feature",
-        path.display()
-    )
-    .into())
-}
-
-#[cfg(feature = "gdb")]
 fn extract(path: &Path, out: &Path, operator: &str) -> Result<(), Box<dyn std::error::Error>> {
     if !is_geodatabase(path) {
         return Err(format!(
@@ -319,13 +308,4 @@ fn extract(path: &Path, out: &Path, operator: &str) -> Result<(), Box<dyn std::e
         eprintln!("wrote {}", geopackage.display());
     }
     Ok(())
-}
-
-#[cfg(not(feature = "gdb"))]
-fn extract(path: &Path, _out: &Path, _operator: &str) -> Result<(), Box<dyn std::error::Error>> {
-    Err(format!(
-        "{} can only be extracted by a verne built with the gdb feature",
-        path.display()
-    )
-    .into())
 }

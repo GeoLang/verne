@@ -25,11 +25,10 @@ A service is read over its REST API with read requests only. Some of them are
 POSTs, because a list of object ids or a filter clause does not fit in a URL.
 `verne load` is the only command that writes, and it writes only to ptolemy.
 
-The KML and service adapters are pure Rust and need no GDAL. The geodatabase
-adapter needs GDAL 3.8 or later and is built only with the CLI's `gdb` feature.
-It opens a `.gdb` directory through GDAL's OpenFileGDB driver by name, so Esri's
-FileGDB SDK is never loaded. A mobile geodatabase (`.geodatabase`) is not read,
-see [TODO.md](../TODO.md).
+Every adapter is pure Rust. The geodatabase adapter reads a `.gdb` directory
+with geoplumb's file geodatabase reader, so Esri's FileGDB SDK is never loaded.
+Building it needs cmake, for the libjpeg-turbo that geoplumb links. A mobile
+geodatabase (`.geodatabase`) is not read, see [TODO.md](../TODO.md).
 
 ## Usage
 
@@ -40,8 +39,6 @@ verne inspect sites.kml
 # also write the report as JSON
 verne inspect sites.kmz --json sites.json
 
-# geodatabases need the gdb feature at build time
-cargo install --path crates/verne-cli --features gdb
 verne inspect wells.gdb
 verne extract wells.gdb --out ./wells-extract --operator you@example.com
 
@@ -95,17 +92,18 @@ source verne failed to read does not look like an empty one.
 Inventoried: feature classes and tables with their fields, aliases and domain
 bindings, the system and `__ATTACH` tables, feature datasets, coded and range
 domains, subtypes, relationship classes, attachments, annotation and dimension
-classes, layer metadata records, and every catalogue item GDAL reads no
+classes, layer metadata records, and every catalogue item geoplumb reads no
 definition for.
 
-GDAL does not model subtypes, so verne reads them from the layer definition XML.
+geoplumb does not model subtypes, so verne reads them from the layer definition
+XML.
 It also does not model annotation text and symbology, topologies and their
 rules, geometric and utility networks, parcel fabrics, terrains, mosaic
 datasets, relationship rules, attribute rules or contingent values. Verne names
 those from the catalogue and carries nothing of them.
 
-Working on the adapter needs GDAL's headers and its python bindings
-(`python3-gdal`). `crates/verne-gdb/tests/fixture.py` builds the test
+The adapter's tests need GDAL's python bindings (`python3-gdal`).
+`crates/verne-gdb/tests/fixture.py` builds the test
 geodatabases at test time. GDAL cannot write Esri subtypes, an annotation class
 or a topology, so the fixture writes those parts as definition XML straight into
 the catalogue.
@@ -125,7 +123,7 @@ against a GeoPackage written by GDAL's vector translate, the code behind
 42 of the 62 domains are used only through subtypes. GDAL has no subtypes, so it
 does not see those domains in use and does not write them. GDAL reads all 10
 relationship classes and its GeoPackage writer keeps none. Verne reads the
-domains and relationship classes through GDAL and the subtypes from the
+domains and relationship classes through geoplumb and the subtypes from the
 catalogue XML, and writes all three into `sidecar.json`.
 
 ## Feature services
@@ -248,8 +246,8 @@ disappeared from the service keeps its features in ptolemy.
 
 ```
 features.gpkg   geodatabase only: features and attributes in the source's own
-                reference, written by GDAL's vector translate with -preserve_fid,
-                because relationship classes key on OBJECTID and OpenFileGDB
+                reference, written by geoplumb with OBJECTID as the fid,
+                because relationship classes key on OBJECTID and the reader
                 gives it as the feature id, not a field
 features/       one file per dataset, one JSON line per feature, each line an
                 insert operation for ptolemy's commit route, in EPSG:4326 with
@@ -276,11 +274,11 @@ the loader posts them without translating. Four fields differ:
 
 ### Why the features are written twice
 
-The features are in the GeoPackage and again in `features/`. `verne-load` builds
-without GDAL, so it cannot open the GeoPackage. Reading it with a SQLite crate
-would mean decoding GeoPackage geometry headers and re-deriving JSON types from
-SQLite's dynamic ones, work GDAL has already done. One line per feature also
-lets the load stream the file.
+The features are in the GeoPackage and again in `features/`. `verne-load` reads
+no GeoPackage. Reading one with a SQLite crate would mean decoding GeoPackage
+geometry headers and re-deriving JSON types from SQLite's dynamic ones, work the
+extraction has already done. One line per feature also lets the load stream the
+file.
 
 The extraction mints the feature ids, and ptolemy's insert accepts them as
 `feature_id`. The load reads nothing back, so an attachment can only name its
@@ -392,8 +390,8 @@ token for someone else's datasets would need a grant the loader cannot create.
 ### Coordinates
 
 ptolemy's commit reads every WKB as EPSG:4326, so every dataset declares `srid`
-4326 and the feature files are transformed into it by GDAL (geodatabase) or by
-the service (feature service). The GeoPackage is not transformed and keeps the
+4326 and the feature files are transformed into it by geoplumb (geodatabase) or
+by the service (feature service). The GeoPackage is not transformed and keeps the
 source's reference, so the two outputs hold different coordinates for the same
 features. The log says so for each class.
 
@@ -401,18 +399,17 @@ Each transformed feature also carries `native_geometry_wkb_hex`, the untouched
 geometry, with `native_srid` when one EPSG code names the reference, or
 `native_crs_wkt` (WKT2) when none does, as with a compound reference such as
 NAD83 with NAVD88 height. ptolemy stores it and returns it byte for byte from
-`GET /api/v1/branches/{id}/features/{feature}/native`. A reference GDAL cannot
-state at all keeps its original in the GeoPackage only, and the log says so.
+`GET /api/v1/branches/{id}/features/{feature}/native`. A reference that cannot
+be stated at all keeps its original in the GeoPackage only, and the log says so.
 
-PROJ picks the coordinate operation for each pair of references by area, so two
-classes covering different places can get different operations. Neither GDAL
-nor verne reports the accuracy of the chosen operation, so the report names the
-loss without a number. `crates/verne-gdb/tests/fixture.py` builds a NAD83 / UTM
+geoplumb transforms x and y through projicio and leaves z and m as they are.
+Neither projicio nor verne reports the accuracy of the chosen operation, so the
+report names the loss without a number. `crates/verne-gdb/tests/fixture.py` builds a NAD83 / UTM
 zone 19N class with one point at easting 500000, and the test checks the loader
 would send a longitude near 69 degrees west.
 
-A class that cannot be reprojected, because it has no spatial reference or GDAL
-knows no operation for the pair, has its features skipped for the load. Its
+A class that cannot be reprojected, because it has no spatial reference or
+projicio knows no operation for the pair, has its features skipped for the load. Its
 dataset, schema, domains and subtypes are still created, the features stay in
 the GeoPackage, and the log gives the reason.
 
@@ -448,9 +445,9 @@ build picks the adapters.
 ```
 verne-core     inventory model, verdicts, reports, and the sidecar model
 verne-kml      KML and KMZ adapter
-verne-gdb      Esri file geodatabase adapter and extraction, behind its gdal feature
-verne-arcgis   ArcGIS feature and map service adapter and extraction, no GDAL
-verne-load     ptolemy loader, no GDAL
+verne-gdb      Esri file geodatabase adapter and extraction, through geoplumb
+verne-arcgis   ArcGIS feature and map service adapter and extraction
+verne-load     ptolemy loader
 verne-cli      the verne binary
 ```
 

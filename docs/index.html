@@ -172,7 +172,6 @@ footer{border-top:1px solid var(--border);padding:32px 0;text-align:center;color
 <li>Feature classes, fields, aliases, domains, subtypes, relationship classes, attachments</li>
 <li>Anything that cannot be carried is named in the report, never silently dropped</li>
 <li>Extraction also writes a GeoPackage</li>
-<li>Needs GDAL 3.8 or later and the <code>gdb</code> build feature</li>
 </ul>
 </div>
 <div class="card">
@@ -234,9 +233,7 @@ verne inspect sites.kml
 # a hosted feature service
 verne inspect https://host/arcgis/rest/services/Wells/FeatureServer
 
-# write the features and the semantics out. The geodatabase adapter is a
-# build-time feature, and a binary without it refuses a .gdb
-cargo install --path crates/verne-cli --features gdb
+# write the features and the semantics out
 verne extract wells.gdb --out ./wells-extract --operator you@example.com
 
 # create them in a running ptolemy

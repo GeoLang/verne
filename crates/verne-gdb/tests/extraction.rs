@@ -1,13 +1,12 @@
 //! Extraction of a geodatabase into a sidecar and a log. No ptolemy: every
 //! assertion here is about the file verne writes, not about a load.
-#![cfg(feature = "gdal")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use verne_core::sidecar::Action;
 use verne_core::{AttachmentOp, Item, ItemKind, Report, SIDECAR_FILE, Sidecar, Verdict};
-use verne_gdb::{GdbSource, serialised};
+use verne_gdb::GdbSource;
 
 fn fixture(dir: &Path) -> PathBuf {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -18,7 +17,7 @@ fn fixture(dir: &Path) -> PathBuf {
         .arg(&script)
         .arg(&path)
         .output()
-        .expect("python3 runs; the gdal feature's tests need the GDAL python bindings");
+        .expect("python3 runs; the fixture needs the GDAL python bindings");
     assert!(
         out.status.success(),
         "fixture.py failed: {}",
@@ -417,16 +416,14 @@ fn every_dataset_names_the_layer_its_features_went_to() {
 #[test]
 fn the_geopackage_holds_one_layer_per_dataset() {
     let extracted = extract();
-    // reading one back is opening and closing a GeoPackage like any other, so
-    // it goes through the same guard: see verne_gdb::geopackage
-    let (names, count) = serialised(|| {
-        let written = gdal::Dataset::open(&extracted.geopackage).expect("the GeoPackage opens");
-        let names: Vec<String> = written
-            .layers()
-            .map(|layer| gdal::vector::LayerAccess::name(&layer))
-            .collect();
-        (names, written.layer_count())
-    });
+    let names: Vec<String> = geopackage(&extracted)
+        .prepare("SELECT table_name FROM gpkg_contents")
+        .expect("gpkg_contents")
+        .query_map([], |row| row.get(0))
+        .expect("the tables")
+        .collect::<Result<_, _>>()
+        .expect("every name");
+    let count = names.len();
     // a GeoPackage lists its layers in its own order, spatial ones first, so
     // this is a set and not a sequence
     let mut sorted = names.clone();
@@ -449,30 +446,26 @@ fn the_geopackage_holds_one_layer_per_dataset() {
 
 /// OBJECTID is the geodatabase's feature id rather than a field, and a
 /// relationship class is keyed on it, so it has to survive as the GeoPackage's
-/// own feature id and not as a number GDAL invented.
+/// own feature id and not as a number the writer invented.
 #[test]
 fn the_features_keep_the_ids_a_relationship_is_keyed_on() {
-    use gdal::vector::LayerAccess;
-
     let extracted = extract();
-    let (count, fid, name, has_geometry) = serialised(|| {
-        let written = gdal::Dataset::open(&extracted.geopackage).expect("the GeoPackage opens");
-        let mut wells = written.layer_by_name("wells").expect("wells");
-        let count = wells.feature_count();
-        let feature = wells.features().next().expect("one well");
-        let index = feature.field_index("well_name").expect("well_name");
-        (
-            count,
-            feature.fid(),
-            feature.field_as_string(index).expect("read"),
-            feature.geometry().is_some(),
+    let written = geopackage(&extracted);
+    let count: i64 = written
+        .query_row("SELECT count(*) FROM wells", [], |row| row.get(0))
+        .expect("wells");
+    let (fid, name): (i64, String) = written
+        .query_row(
+            "SELECT rowid, well_name FROM wells ORDER BY rowid LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-    });
+        .expect("one well");
 
     assert_eq!(count, 1);
-    assert_eq!(fid, Some(1));
-    assert_eq!(name, Some("Alpha".to_string()));
-    assert!(has_geometry, "the point came across");
+    assert_eq!(fid, 1);
+    assert_eq!(name, "Alpha");
+    point(&first_geometry(&extracted, "wells"));
 }
 
 /// The report's losses are losses at ptolemy. The GeoPackage keeps more than
@@ -515,12 +508,7 @@ fn the_log_reports_the_geopackage_separately_from_the_dataset() {
     );
 }
 
-/// The load that used to abort the whole binary: several threads extracting at
-/// once, each writing its own GeoPackage. On GDAL 3.8 an unguarded close tears
-/// down libxml2's global encoding table twice and glibc kills the process, so
-/// this passing is the whole of what `geopackage::serialised` is for. It passes
-/// on GDAL 3.11 either way, which is why the guard also carries a debug
-/// assertion that does not depend on the version.
+/// Several threads extracting at once, each writing its own GeoPackage.
 #[test]
 fn many_threads_can_extract_at_once() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -680,8 +668,8 @@ fn features(extracted: &Extracted, dataset: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The whole reason the features are written a second time: the loader builds
-/// without GDAL, so what it gets is a file of ptolemy's own insert operations.
+/// The whole reason the features are written a second time: the loader reads
+/// no GeoPackage, so what it gets is a file of ptolemy's own insert operations.
 #[test]
 fn every_dataset_names_a_file_of_insert_operations() {
     let extracted = extract();
@@ -792,6 +780,34 @@ fn an_orphan_attachment_table_is_skipped_with_the_reason() {
 // ─── Getting to the one reference ptolemy stores ────────────────────
 
 /// The longitude and latitude out of a point's hex WKB, little endian.
+fn geopackage(extracted: &Extracted) -> rusqlite::Connection {
+    rusqlite::Connection::open(&extracted.geopackage).expect("the GeoPackage opens")
+}
+
+fn first_geometry(extracted: &Extracted, table: &str) -> String {
+    let written = geopackage(extracted);
+    let column: String = written
+        .query_row(
+            "SELECT column_name FROM gpkg_geometry_columns WHERE table_name = ?1",
+            [table],
+            |row| row.get(0),
+        )
+        .expect("a geometry column");
+    let blob: Vec<u8> = written
+        .query_row(
+            &format!("SELECT \"{column}\" FROM \"{table}\" ORDER BY rowid LIMIT 1"),
+            [],
+            |row| row.get(0),
+        )
+        .expect("one feature");
+    // geopackage geometry: an 8 byte header, then an envelope whose size bits 1 to 3 of the flags give, then wkb
+    let envelope = [0, 32, 48, 48, 64][usize::from((blob[3] >> 1) & 7)];
+    blob[8 + envelope..]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn point(hex: &str) -> (f64, f64) {
     let bytes: Vec<u8> = (0..hex.len())
         .step_by(2)
@@ -834,14 +850,7 @@ fn a_projected_class_reaches_ptolemy_in_degrees_and_not_in_metres() {
 
     // and the GeoPackage keeps the class as it was, so the two outputs differ
     // on purpose
-    let (easting, northing) = serialised(|| {
-        use gdal::vector::LayerAccess;
-        let written = gdal::Dataset::open(&extracted.geopackage).expect("the GeoPackage opens");
-        let mut layer = written.layer_by_name("plots").expect("plots");
-        let feature = layer.features().next().expect("one plot");
-        let geometry = feature.geometry().expect("a point").get_point(0);
-        (geometry.0, geometry.1)
-    });
+    let (easting, northing) = point(&first_geometry(&extracted, "plots"));
     assert_eq!(easting, 500_000.0);
     assert_eq!(northing, 5_150_000.0);
 }
@@ -887,13 +896,7 @@ fn a_compound_class_carries_its_original_with_its_wkt() {
     let original = gauges[0]["native_geometry_wkb_hex"]
         .as_str()
         .expect("the original geometry");
-    let kept = serialised(|| {
-        use gdal::vector::LayerAccess;
-        let written = gdal::Dataset::open(&extracted.geopackage).expect("the GeoPackage opens");
-        let mut layer = written.layer_by_name("gauges").expect("gauges");
-        let feature = layer.features().next().expect("one gauge");
-        feature.geometry().expect("a point").get_point(0)
-    });
+    let kept = point_z(&first_geometry(&extracted, "gauges"));
     assert_eq!(point_z(original), kept);
 
     // nothing here compares the working copy to the original: PROJ picks the

@@ -24,14 +24,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
-      # no GDAL on this runner, so the default features are the whole build
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
       # the loader's live test needs a ptolemy and skips without
       # VERNE_PTOLEMY_URL, which nothing here sets: the live-load job below
-      # runs it against a real one
+      # runs it against a real one. verne-gdb's fixtures need the GDAL python
+      # bindings, which the gdb job below installs
       - name: Test
-        run: cargo test --all
+        run: cargo test --all --exclude verne-gdb
 
   live-load:
     runs-on: ubuntu-latest
@@ -91,8 +91,7 @@ jobs:
           print("VERNE_PTOLEMY_TOKEN=" + token.decode())
           MINT
       # VERNE_REQUIRE_LIVE turns the test's skip path into a failure, so a
-      # ptolemy this job stood up wrongly cannot pass as coverage. No GDAL and
-      # no --all-features: the loader is HTTP and would only drag it in
+      # ptolemy this job stood up wrongly cannot pass as coverage
       - name: Live load
         env:
           VERNE_REQUIRE_LIVE: "1"
@@ -101,24 +100,19 @@ jobs:
         if: failure()
         run: docker logs verne-live-api
 
-  gdal:
+  gdb:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # ubuntu 24.04 ships GDAL 3.8, and the adapter needs 3.8 or later; the
-      # python bindings are what builds the test geodatabases
-      - name: Install GDAL
+      # the python bindings build the test geodatabases
+      - name: Install GDAL python bindings
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgdal-dev python3-gdal
+          sudo apt-get install -y python3-gdal
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Test
-        run: cargo test --all --all-features
+        run: cargo test -p verne-gdb
 
   deny:
     runs-on: ubuntu-latest
@@ -140,15 +134,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
-      - name: Install GDAL
+      - name: Install GDAL python bindings
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgdal-dev python3-gdal
+          sudo apt-get install -y python3-gdal
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Generate coverage
-        run: cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
+        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
       - name: Upload coverage
         uses: codecov/codecov-action@v4
         with:

@@ -1,18 +1,16 @@
 //! ArcGIS Feature Service adapter: inventory and extraction over REST.
 //!
 //! The hosted half of the Esri story. The gdb adapter reads a `.gdb` on disk
-//! through GDAL; this crate reads a feature service over HTTP and needs no
-//! GDAL at all, so it is always built. Reading is read-only by construction:
-//! every request reads (the one POST is a query whose id list outgrows a
-//! URL), and the credentials come from the environment rather than an
-//! argument, so they are never in a process list.
+//! through geoplumb; this crate reads a feature service over HTTP. Reading is
+//! read-only by construction: every request reads (the one POST is a query
+//! whose id list outgrows a URL), and the credentials come from the
+//! environment rather than an argument, so they are never in a process list.
 //!
 //! The service does the reprojecting. Every feature query asks for EPSG:4326
-//! in `outSR` and verne does no coordinate arithmetic, which is what lets the
-//! loader's whole path stay GDAL-free; the untransformed original is fetched
-//! in a second per-page pass and rides on each insert where its reference can
-//! be declared at all. There is no GeoPackage on this path, because writing
-//! one is GDAL's work.
+//! in `outSR` and verne does no coordinate arithmetic; the untransformed
+//! original is fetched in a second per-page pass and rides on each insert
+//! where its reference can be declared at all. There is no GeoPackage on this
+//! path.
 
 use verne_core::{Item, Source, SourceDescription};
 

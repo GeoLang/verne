@@ -24,8 +24,7 @@ verne inspect sites.kml
 
 The report lists one point placemark with a `faithful` verdict.
 
-For Esri file geodatabases, build with `--features gdb`. See
-[usage and build requirements](docs/reference.md#usage).
+See [usage and build requirements](docs/reference.md#usage).
 
 ## Documentation
 

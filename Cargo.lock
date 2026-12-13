@@ -1147,7 +1147,7 @@ dependencies = [
 [[package]]
 name = "geoplumb"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/geoplumb.git?branch=master#365285c5f83c4a6e534062b8d24549a1311379bd"
+source = "git+https://github.com/GeoLang/geoplumb.git?branch=master#fbc1adf4794ce36bdb63967fcecf7638563eacf4"
 dependencies = [
  "arrow-array",
  "arrow-schema",

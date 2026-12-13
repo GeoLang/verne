@@ -55,8 +55,7 @@ export VERNE_PTOLEMY_TOKEN=<bearer token with the editor or admin role>
 verne load ./wells-extract --ptolemy http://localhost:3000
 ```
 
-A binary built without `gdb` refuses a `.gdb` path. KML and KMZ can be inspected
-but not extracted.
+The CLI includes the `.gdb` reader. KML and KMZ support covers inspection.
 
 Credentials come from the environment and never from arguments, which other
 users can read in the process list.
@@ -320,10 +319,12 @@ symbology rule wrapped in `{"format": "esri-drawing-info", "drawingInfo": ...}`.
 `min_scale`, `max_scale` and `filter_expression` are left unset, which ptolemy
 reads as every scale and every feature.
 
-Nothing in the platform renders this format yet. ptolemy stores the document and
-serves it back, and the report row says so. A geodatabase carries no symbology,
-since its drawing is in layer files verne does not read. A delta does not resend
-it.
+Ptolemy serves the stored document as `drawingInfo` and can translate supported
+renderers to MapLibre style layers through `/api/v1/datasets/{id}/style`. In
+ViewTopia, add the dataset through the Vector Tiles panel to use that translated
+style. The style endpoint reports unsupported symbols and label properties. A
+geodatabase's separate layer files are outside the extraction scope, and service
+delta runs leave the previous style in place.
 
 ### Field aliases and types
 

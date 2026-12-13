@@ -172,6 +172,7 @@ footer{border-top:1px solid var(--border);padding:32px 0;text-align:center;color
 <li>Feature classes, fields, aliases, domains, subtypes, relationship classes, attachments</li>
 <li>Anything that cannot be carried is named in the report, never silently dropped</li>
 <li>Extraction also writes a GeoPackage</li>
+<li>The current source reads FileGDB through Geoplumb and uses CMake at build time for libjpeg-turbo</li>
 </ul>
 </div>
 <div class="card">
@@ -213,7 +214,7 @@ footer{border-top:1px solid var(--border);padding:32px 0;text-align:center;color
 <li>The version tree: one named version is read at a time</li>
 <li>Group-layer hierarchy: members flatten to datasets, the grouping becomes a report row</li>
 <li>Relationship labels and rules: not visible over REST, created empty</li>
-<li>Symbology and aliases are stored, not yet rendered by any platform screen</li>
+<li>Field aliases are stored. Ptolemy translates supported ArcGIS symbols for the ViewTopia Vector Tiles panel and lists style losses.</li>
 <li>Time settings: the fields they run over become ordinary columns, so the dataset is not time-aware</li>
 <li>Metadata records: reported as unsupported, not read or written</li>
 <li>Annotation and dimension layers: their text and placement have no place in the platform</li>

@@ -5,12 +5,14 @@
 
 Verne inventories KML and KMZ files, Esri file geodatabases, and ArcGIS
 feature and map services. Its report shows what GeoLang can carry over and
-where fidelity is lost. Verne can extract supported data and load it into
-Ptolemy without writing to the source.
+where fidelity is lost. Extraction covers supported data in file geodatabases
+and ArcGIS services. KML/KMZ support covers inspection. The loader writes to
+Ptolemy and leaves the source intact.
 
 ## Usage
 
 From a checkout, install the CLI and inspect a KML file with one placemark.
+The build uses CMake for libjpeg-turbo through Geoplumb's file geodatabase reader.
 
 ```sh
 cargo install --path crates/verne-cli

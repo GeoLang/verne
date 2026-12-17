@@ -318,6 +318,60 @@ fn the_delta_is_one_update_one_insert_and_one_delete() {
     assert!(counted, "{:#?}", extraction.sidecar.log.entries);
 }
 
+/// The service stopped paging and answers two of its three rows.
+fn wells_cut_short(params: &[(&str, String)]) -> Vec<u8> {
+    if param(params, "returnCountOnly").is_some() || param(params, "objectIds").is_some() {
+        return wells_full(params);
+    }
+    wells_full(&[("resultOffset", "0".to_string())])
+}
+
+#[test]
+fn a_layer_that_was_not_read_whole_gets_no_deletes() {
+    let full = tempfile::tempdir().expect("tempdir");
+    let delta = tempfile::tempdir().expect("tempdir");
+    extract_full(full.path());
+    let mut layer = wells_layer();
+    layer["advancedQueryCapabilities"]["supportsPagination"] = json!(false);
+    let cut_short = listings(
+        Fake::new()
+            .json("", service_root())
+            .json("/0", layer)
+            .json("/1", logs_table())
+            .answering("/0/query", wells_cut_short)
+            .answering("/1/query", logs_pages),
+        &[
+            (1, vec![info(1, "photo.png", "image/png", PHOTO_BYTES)]),
+            (
+                2,
+                vec![
+                    info(2, "plan.pdf", "application/pdf", PLAN_BYTES),
+                    info(3, "notes.txt", "text/plain", NOTES_BYTES),
+                ],
+            ),
+            (3, vec![info(4, "site.jpg", "image/jpeg", SITE_BYTES)]),
+        ],
+    );
+
+    let extraction = ArcgisSource::open_with(Box::new(cut_short), ROOT)
+        .expect("the fixture opens")
+        .extract_since(delta.path(), OPERATOR, full.path())
+        .expect("the delta extraction runs");
+
+    let written = ops(delta.path(), "features/Wells.ndjson");
+    assert!(written.is_empty(), "{written:#?}");
+    let entries = &extraction.sidecar.log.entries;
+    assert!(
+        entries.iter().any(|entry| matches!(
+            &entry.action,
+            Action::CarriedWithLoss { losses } if losses.iter().any(|loss| loss.starts_with(
+                "1 feature of the previous extraction is not in the part of the layer that was read"
+            ))
+        )),
+        "{entries:#?}"
+    );
+}
+
 #[test]
 fn an_unchanged_table_is_an_empty_delta_with_its_rows_counted() {
     let full = tempfile::tempdir().expect("tempdir");

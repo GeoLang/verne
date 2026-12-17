@@ -1436,6 +1436,17 @@ fn write_layer(
         // named as deleted are gone, and the rest of the previous extraction
         // was never asked about
         let deletes: Vec<String> = match &changed {
+            None if paging.truncated => {
+                if !prev.map.is_empty() {
+                    losses.push(format!(
+                        "{} feature{} of the previous extraction {} not in the part of the layer that was read, so no deletes were written for this layer",
+                        prev.map.len(),
+                        plural(prev.map.len()),
+                        if prev.map.len() == 1 { "is" } else { "are" }
+                    ));
+                }
+                Vec::new()
+            }
             None => prev.map.keys().cloned().collect(),
             Some(changes) => changes.deleted.clone(),
         };
@@ -1534,13 +1545,14 @@ fn shape_params(layer: &Layer, gdb_version: Option<&str>) -> Vec<(&'static str, 
 }
 
 /// Where the full pass has got to: the offset the next page starts at, how
-/// many empty pages with the transfer limit still up have gone by, and whether
-/// the service has said it has no more.
+/// many empty pages with the transfer limit still up have gone by, whether
+/// the service has said it has no more, and whether it has rows it never sent.
 #[derive(Default)]
 struct Paging {
     offset: u64,
     empty: u32,
     done: bool,
+    truncated: bool,
 }
 
 impl Paging {
@@ -1583,6 +1595,7 @@ impl Paging {
                         losses.push(
                             "the service kept answering empty pages with exceededTransferLimit still set, so the extraction stopped asking; features past that point were not fetched".to_string(),
                         );
+                        self.truncated = true;
                         return Ok(None);
                     }
                     continue;
@@ -1600,6 +1613,7 @@ impl Paging {
                     plural(page.features.len())
                 ));
                 self.done = true;
+                self.truncated = true;
             }
             return Ok(Some(page));
         }

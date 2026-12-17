@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- 2026-12-17: `extract --since` writes no deletes for a layer it could not read to
+  the end. When a service that does not page sent only its first records, every
+  other feature was deleted in ptolemy on load. The report says how many features
+  were not checked.
 - 2026-12-17: an ArcGIS line with three or more vertices keeps its open end. It
   was written with an extra segment from its last vertex back to its first, so
   roads and rivers were loaded as closed loops with nothing in the report.

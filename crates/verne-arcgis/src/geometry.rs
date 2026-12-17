@@ -77,7 +77,10 @@ impl EsriGeometry {
                 count(&mut out, paths.len());
                 for path in paths {
                     header(&mut out, LINESTRING, dimension(sample));
-                    ring(&mut out, path);
+                    count(&mut out, path.len());
+                    for held in path {
+                        vertex(&mut out, *held);
+                    }
                 }
             }
             EsriGeometry::Polygon(rings) if rings.is_empty() => return EMPTY_GEOMETRY.into(),
@@ -128,15 +131,15 @@ fn count(out: &mut Vec<u8>, length: usize) {
     out.extend_from_slice(&(length as u32).to_le_bytes());
 }
 
-/// A linestring or ring body: the count, then the vertices. A ring that does
-/// not end where it starts is closed here, because WKB readers expect it.
-fn ring(out: &mut Vec<u8>, path: &[Position]) {
-    let unclosed = path.len() > 2 && path.first() != path.last();
-    count(out, path.len() + usize::from(unclosed));
-    for held in path {
+/// A polygon ring body: the count, then the vertices. A ring that does not end
+/// where it starts is closed here, because WKB readers expect it.
+fn ring(out: &mut Vec<u8>, vertices: &[Position]) {
+    let unclosed = vertices.len() > 2 && vertices.first() != vertices.last();
+    count(out, vertices.len() + usize::from(unclosed));
+    for held in vertices {
         vertex(out, *held);
     }
-    if unclosed && let Some(first) = path.first() {
+    if unclosed && let Some(first) = vertices.first() {
         vertex(out, *first);
     }
 }
@@ -276,6 +279,21 @@ mod tests {
         .wkb_hex();
         // 05000000 multilinestring, 02000000 two members
         assert!(hex.starts_with("010500000002000000"), "{hex}");
+    }
+
+    #[test]
+    fn a_three_vertex_path_keeps_its_open_end() {
+        let hex = EsriGeometry::Polyline(vec![positions(&[(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)])])
+            .wkb_hex();
+        let expected = [
+            "010500000001000000",
+            "010200000003000000",
+            "00000000000000000000000000000000",
+            "000000000000f03f000000000000f03f",
+            "00000000000000400000000000000000",
+        ]
+        .concat();
+        assert_eq!(hex, expected);
     }
 
     #[test]

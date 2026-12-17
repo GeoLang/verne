@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- 2026-12-17: an ArcGIS line with three or more vertices keeps its open end. It
+  was written with an extra segment from its last vertex back to its first, so
+  roads and rivers were loaded as closed loops with nothing in the report.
+  Extract and load every line layer again, and start their deltas from a new
+  full extract.
 - 2026-12-17: two layers whose names differ only in characters a file name
   cannot have, such as `道路` and `建物` or `Roads (A)` and `Roads [A]`, get a
   file each. They shared one, so the second layer's features were loaded into

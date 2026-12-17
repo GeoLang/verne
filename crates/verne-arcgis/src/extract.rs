@@ -20,7 +20,7 @@ use verne_core::{
     ATTACHMENTS_DIR, AttachmentOp, DatasetPlan, DeleteAttachment, DeleteFeature, ExtractionLog,
     FEATURES_DIR, FeatureOp, Item, ItemKind, MAX_FEATURE_BYTES, NewAttachment, NewDataset,
     NewDomain, NewFeature, NewField, NewRelationship, NewSchema, NewSubtype, SIDECAR_FILE, Sidecar,
-    Source, UpdateFeature, safe_file_name,
+    Source, UpdateFeature, dataset_file_name, fnv1a, safe_file_name,
 };
 
 use crate::changes::{
@@ -1007,28 +1007,14 @@ struct PrevFeatures {
 /// properties, as the feature file holds them. The original is left out
 /// because it is derived from the same geometry by the same service. A
 /// collision reads a changed feature as unchanged, at one-in-2^64 per pair.
-///
-/// FNV-1a by hand rather than the standard library's hasher, whose value is
-/// documented as not to be relied on across releases: a chained delta compares
-/// against a hash an earlier run wrote into its index, so the same feature has
-/// to hash the same in another process built by another compiler.
 fn feature_hash(
     geometry_wkb_hex: &str,
     properties: &serde_json::Map<String, serde_json::Value>,
 ) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut eat = |bytes: &[u8]| {
-        for byte in bytes {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    };
-    eat(geometry_wkb_hex.as_bytes());
     // the properties are a BTreeMap, so one order of keys serialises them
-    eat(serde_json::to_string(properties)
-        .expect("properties hold only serialisable values")
-        .as_bytes());
-    hash
+    let properties =
+        serde_json::to_string(properties).expect("properties hold only serialisable values");
+    fnv1a(&[geometry_wkb_hex.as_bytes(), properties.as_bytes()])
 }
 
 /// The previous extraction's state of one layer, or the reason no delta can
@@ -1205,7 +1191,7 @@ fn write_layer(
     directory: &Path,
     pass: Pass,
 ) -> Result<WrittenLayer, ArcgisError> {
-    let relative = format!("{FEATURES_DIR}/{}.ndjson", safe_file_name(dataset));
+    let relative = format!("{FEATURES_DIR}/{}.ndjson", dataset_file_name(dataset));
     let path = directory.join(&relative);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|source| ArcgisError::Write {
@@ -2186,7 +2172,7 @@ impl<'a> Blobs<'a> {
     fn new(directory: &'a Path, dataset: &str) -> Blobs<'a> {
         Blobs {
             directory,
-            relative_dir: format!("{ATTACHMENTS_DIR}/{}", safe_file_name(dataset)),
+            relative_dir: format!("{ATTACHMENTS_DIR}/{}", dataset_file_name(dataset)),
             row: 0,
         }
     }
@@ -2294,7 +2280,7 @@ impl ArcgisSource {
             carried: 0,
             orphans: Vec::new(),
         };
-        let relative_dir = format!("{ATTACHMENTS_DIR}/{}", safe_file_name(dataset));
+        let relative_dir = format!("{ATTACHMENTS_DIR}/{}", dataset_file_name(dataset));
         let blob_dir = directory.join(&relative_dir);
         std::fs::create_dir_all(&blob_dir).map_err(|source| ArcgisError::Write {
             path: blob_dir.display().to_string(),

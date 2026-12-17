@@ -235,6 +235,33 @@ fn three_features_arrive_across_two_pages() {
 }
 
 #[test]
+fn two_layers_whose_names_clean_to_the_same_text_keep_their_own_features() {
+    let mut root = service_root();
+    root["layers"][0]["name"] = json!("道路");
+    root["tables"][0]["name"] = json!("建物");
+    let mut layer = wells_layer();
+    layer["name"] = json!("道路");
+    let mut table = logs_table();
+    table["name"] = json!("建物");
+    let (extraction, directory) = run(Fake::new()
+        .json("", root)
+        .json("/0", layer)
+        .json("/1", table)
+        .answering("/0/query", wells_pages)
+        .answering("/1/query", logs_pages)
+        .json("/0/1/attachments", json!({ "attachmentInfos": [] }))
+        .json("/0/2/attachments", json!({ "attachmentInfos": [] }))
+        .json("/0/3/attachments", json!({ "attachmentInfos": [] })));
+
+    let count = |name: &str| {
+        let plan = extraction.sidecar.dataset(name).expect("a plan");
+        features(directory.path(), plan.features.as_deref().expect("a file")).len()
+    };
+    assert_eq!(count("道路"), 3);
+    assert_eq!(count("建物"), 2);
+}
+
+#[test]
 fn every_line_is_an_insert_ptolemy_could_take() {
     let (_extraction, directory) = run(fake());
     let written = features(directory.path(), "features/Wells.ndjson");

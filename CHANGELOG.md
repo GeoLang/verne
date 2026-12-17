@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- 2026-12-17: two layers whose names differ only in characters a file name
+  cannot have, such as `道路` and `建物` or `Roads (A)` and `Roads [A]`, get a
+  file each. They shared one, so the second layer's features were loaded into
+  both datasets. Such a name's file now ends in a hash of the name. Extract
+  and load these layers again, and start their deltas from a new full extract.
+
 ### Changed
 
 - 2026-12-12: `verne-gdb` reads a `.gdb` with geoplumb's file geodatabase

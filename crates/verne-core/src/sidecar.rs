@@ -534,6 +534,24 @@ pub fn safe_file_name(name: &str) -> String {
     }
 }
 
+pub fn dataset_file_name(dataset: &str) -> String {
+    let cleaned = safe_file_name(dataset);
+    if cleaned == dataset {
+        return cleaned;
+    }
+    format!("{cleaned}-{:016x}", fnv1a(&[dataset.as_bytes()]))
+}
+
+pub fn fnv1a(parts: &[&[u8]]) -> u64 {
+    // the standard library's hasher may give another value in another rust release
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in parts.iter().copied().flatten() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 /// What an extraction did with one thing.
 ///
 /// For a thing the inventory judged, which variant it gets is decided by the

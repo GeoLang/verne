@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use verne_core::safe_file_name;
+use verne_core::dataset_file_name;
 
 use crate::ArcgisError;
 use crate::client::{Fetch, json, json_post, parse};
@@ -142,7 +142,7 @@ pub struct Indexed {
 pub fn index_path(directory: &Path, dataset: &str) -> PathBuf {
     directory
         .join(OBJECT_IDS_DIR)
-        .join(format!("{}.ndjson", safe_file_name(dataset)))
+        .join(format!("{}.ndjson", dataset_file_name(dataset)))
 }
 
 /// One dataset's index, as the delta that wrote it left it.
@@ -240,7 +240,7 @@ pub struct IndexedAttachment {
 pub fn attachment_index_path(directory: &Path, dataset: &str) -> PathBuf {
     directory
         .join(ATTACHMENT_IDS_DIR)
-        .join(format!("{}.ndjson", safe_file_name(dataset)))
+        .join(format!("{}.ndjson", dataset_file_name(dataset)))
 }
 
 /// One dataset's attachment index, empty where the delta wrote none. Missing is

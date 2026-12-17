@@ -268,7 +268,10 @@ fn write_table(
         }
     };
 
-    let relative = format!("{FEATURES_DIR}/{}.ndjson", file_name(&table.name));
+    let relative = format!(
+        "{FEATURES_DIR}/{}.ndjson",
+        verne_core::dataset_file_name(&table.name)
+    );
     let path = directory.join(&relative);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|source| GdbError::Write {
@@ -586,7 +589,10 @@ impl Blobs<'_> {
             return Ok(file);
         };
         let stored = open_table(source, &link.attach_table)?;
-        let relative_dir = format!("{ATTACHMENTS_DIR}/{}", file_name(&link.attach_table));
+        let relative_dir = format!(
+            "{ATTACHMENTS_DIR}/{}",
+            verne_core::dataset_file_name(&link.attach_table)
+        );
         let blob_dir = directory.join(&relative_dir);
         std::fs::create_dir_all(&blob_dir).map_err(|source| GdbError::Write {
             path: blob_dir.display().to_string(),

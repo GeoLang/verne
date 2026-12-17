@@ -7,7 +7,7 @@ use verne_core::sidecar::{Action, ExtractionLog, LogEntry};
 use verne_core::{
     AttachmentOp, DatasetPlan, DeleteAttachment, DeleteFeature, FeatureOp, Item, ItemKind, Losses,
     NewAttachment, NewDataset, NewDomain, NewFeature, NewField, NewRelationship, NewSchema,
-    NewSubtype, Sidecar, SourceDescription, Target, UpdateFeature, Verdict,
+    NewSubtype, Sidecar, SourceDescription, Target, UpdateFeature, Verdict, dataset_file_name,
 };
 
 fn faithful(location: &str) -> Item {
@@ -579,5 +579,17 @@ fn a_feature_op_line_reads_back_by_its_tag() {
         let line = serde_json::to_string(op).expect("serialises");
         let read: FeatureOp = serde_json::from_str(&line).expect("a line reads back");
         assert_eq!(&read, op, "{line}");
+    }
+}
+
+#[test]
+fn datasets_whose_names_clean_to_the_same_text_get_different_files() {
+    assert_eq!(dataset_file_name("Wells"), "Wells");
+    for (first, second) in [("道路", "建物"), ("Roads (A)", "Roads [A]"), ("..", ".")] {
+        let (first, second) = (dataset_file_name(first), dataset_file_name(second));
+        assert_ne!(first, second);
+        for name in [first, second] {
+            assert_eq!(verne_core::safe_file_name(&name), name);
+        }
     }
 }

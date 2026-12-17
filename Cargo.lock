@@ -337,6 +337,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "blusc"
+version = "0.0.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc063a21d3b4c1df035a54b83a580b11999eb2e7e2791219b103deffcf9f22c3"
+dependencies = [
+ "flate2",
+ "lz4_flex 0.12.3",
+ "pkg-config",
+ "snap",
+ "zrip",
+]
+
+[[package]]
 name = "bufrw"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -385,6 +398,16 @@ name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+
+[[package]]
+name = "bzip2-rs"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beeb59e7e4c811ab37cc73680c798c7a5da77fc9989c62b09138e31ee740f735"
+dependencies = [
+ "crc32fast",
+ "tinyvec",
+]
 
 [[package]]
 name = "cc"
@@ -1128,9 +1151,9 @@ dependencies = [
 
 [[package]]
 name = "geolang-geotiff-reader"
-version = "0.2.3"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81df35fd48b375ee031dde12eb5e97f33b2d7935fd1b034ce8401ba91641984d"
+checksum = "f5bdec8772ad0d84c003c79799b89e7e934838690ddae0b1fe4f7ee76bddffef"
 dependencies = [
  "flate2",
  "hayro-ccitt",
@@ -1147,25 +1170,30 @@ dependencies = [
 [[package]]
 name = "geoplumb"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/geoplumb.git?branch=master#fbc1adf4794ce36bdb63967fcecf7638563eacf4"
+source = "git+https://github.com/GeoLang/geoplumb.git?branch=master#0d0d3fc50d6883270698d87a7e945401cdac7cfb"
 dependencies = [
  "arrow-array",
  "arrow-schema",
  "base64 0.22.1",
+ "blusc",
  "bytes",
+ "bzip2-rs",
  "copc-core",
  "copc-reader",
  "csv",
+ "encoding_rs",
  "flate2",
  "flatgeobuf",
  "futures",
  "grib",
+ "hdf5-reader",
  "inventory",
  "jung-core",
  "libc",
  "netcdf-reader",
  "nubis-core",
  "object_store",
+ "oem_cp",
  "osmpbf",
  "parquet",
  "pmtiles",
@@ -1386,7 +1414,7 @@ dependencies = [
  "hdf5-core",
  "libc",
  "lru 0.19.2",
- "lz4_flex",
+ "lz4_flex 0.14.2",
  "memmap2 0.9.12",
  "ndarray",
  "parking_lot",
@@ -1882,7 +1910,7 @@ dependencies = [
 [[package]]
 name = "jung-core"
 version = "0.2.0"
-source = "git+https://github.com/GeoLang/jung.git?branch=master#b2406bd563523686455a5c6f481c58aa8aa336d3"
+source = "git+https://github.com/GeoLang/jung.git?branch=master#54d3704e7ff0e9decb3f226f5557d67c6343f687"
 dependencies = [
  "jung-mvt",
  "jung-style",
@@ -1895,7 +1923,7 @@ dependencies = [
 [[package]]
 name = "jung-mvt"
 version = "0.2.0"
-source = "git+https://github.com/GeoLang/jung.git?branch=master#b2406bd563523686455a5c6f481c58aa8aa336d3"
+source = "git+https://github.com/GeoLang/jung.git?branch=master#54d3704e7ff0e9decb3f226f5557d67c6343f687"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1903,7 +1931,7 @@ dependencies = [
 [[package]]
 name = "jung-style"
 version = "0.2.0"
-source = "git+https://github.com/GeoLang/jung.git?branch=master#b2406bd563523686455a5c6f481c58aa8aa336d3"
+source = "git+https://github.com/GeoLang/jung.git?branch=master#54d3704e7ff0e9decb3f226f5557d67c6343f687"
 dependencies = [
  "serde",
  "serde_json",
@@ -2046,6 +2074,15 @@ name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
+
+[[package]]
+name = "lz4_flex"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac34a2669aea5e5a89a9c979652342c2ad557af1c690d43251702a924d11cf73"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "lz4_flex"
@@ -2237,7 +2274,7 @@ dependencies = [
 [[package]]
 name = "nubis-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/nubis.git?branch=master#c068308317a0d4481cf22336ac3d24f69574e27c"
+source = "git+https://github.com/GeoLang/nubis.git?branch=master#af1172c466dc049036b484552601ba8fd62677de"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2413,6 +2450,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oem_cp"
+version = "2.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c7959d3349f484aec36462f98226983578bf7d33f9b034c32967489c7000e1f"
+dependencies = [
+ "phf 0.11.3",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2511,7 +2557,7 @@ dependencies = [
  "flate2",
  "half",
  "hashbrown 0.17.2",
- "lz4_flex",
+ "lz4_flex 0.14.2",
  "num-bigint 0.5.1",
  "num-integer",
  "num-traits",
@@ -2541,12 +2587,30 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phf"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fd6780a80ae0c52cc120a26a1a42c1ae51b247a253e4e06113d23d2c2edd078"
+dependencies = [
+ "phf_shared 0.11.3",
+]
+
+[[package]]
+name = "phf"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1562dc717473dbaa4c1f85a36410e03c047b2e7df7f45ee938fbef64ae7fadf"
 dependencies = [
- "phf_shared",
+ "phf_shared 0.13.1",
  "serde",
+]
+
+[[package]]
+name = "phf_shared"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67eabc2ef2a60eb7faa00097bd1ffdb5bd28e62bf39990626a582201b7a754e5"
+dependencies = [
+ "siphasher",
 ]
 
 [[package]]
@@ -2583,6 +2647,7 @@ dependencies = [
  "futures-util",
  "integer-encoding",
  "thiserror 2.0.21",
+ "twox-hash",
  "zstd",
 ]
 
@@ -2716,9 +2781,9 @@ dependencies = [
 
 [[package]]
 name = "projicio-core"
-version = "0.5.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "327a431224b2fcfca5ee76a610f6daa12c589f23e04b80084dbe95a96dd831c6"
+checksum = "a47094279cc29b222ef4a4012bbd56c372ca1c9ddbe9cffdc73f887956514e9e"
 dependencies = [
  "geolang-geotiff-reader",
  "jiff",
@@ -2729,9 +2794,9 @@ dependencies = [
 
 [[package]]
 name = "projicio-epsg-format"
-version = "0.5.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6e70d187d77a9c2c5980b958c7324fe7afd4dec1e49d670ca9dea7782dd9c23"
+checksum = "82a332ee589ab8b06ed8b97722bf514decd169639347de0af597847aa3b72d81"
 
 [[package]]
 name = "protobuf"
@@ -3627,7 +3692,7 @@ dependencies = [
 [[package]]
 name = "terrano-core"
 version = "0.3.0"
-source = "git+https://github.com/GeoLang/terrano.git?branch=master#e314cf7e2e6f7e21a935b6440e74bf408ffbd1f5"
+source = "git+https://github.com/GeoLang/terrano.git?branch=master#4731d5e293d139331f295becfc167646fea08987"
 dependencies = [
  "flate2",
  "geolang-geotiff-reader",
@@ -3790,7 +3855,7 @@ dependencies = [
  "log",
  "parking_lot",
  "percent-encoding",
- "phf",
+ "phf 0.13.1",
  "pin-project-lite",
  "postgres-protocol",
  "postgres-types",
@@ -3865,7 +3930,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "topoi-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/topoi.git?branch=master#39868174844fd49606bc28d2e6d6602487367da0"
+source = "git+https://github.com/GeoLang/topoi.git?branch=master#70f8ee2817325bb3f4832d191e369f959b6e7cd8"
 dependencies = [
  "i_overlay",
  "serde",
@@ -4927,6 +4992,43 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zrip"
+version = "0.8.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12875274b0a63f7a3de4b72d78884bbbce292260f4b9263a67a9229dc836f279"
+dependencies = [
+ "zrip-core",
+ "zrip-decode",
+ "zrip-encode",
+]
+
+[[package]]
+name = "zrip-core"
+version = "0.14.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e844454a6c680b855f29249030f9720e692571916eafdcf588fa8a50bc7354a0"
+
+[[package]]
+name = "zrip-decode"
+version = "0.8.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c09a43cbae5bad296f5e4f1960f91a78fc8273ff64afad8e69d13eb63b9a657"
+dependencies = [
+ "fearless_simd",
+ "zrip-core",
+]
+
+[[package]]
+name = "zrip-encode"
+version = "0.10.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da2c55532dbf13078afbebe13275deedfca52a509ae6009d53eff22d129e9eb"
+dependencies = [
+ "fearless_simd",
+ "zrip-core",
+]
 
 [[package]]
 name = "zstd"

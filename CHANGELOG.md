@@ -19,6 +19,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- 2026-12-17: geoplumb is locked to 0d0d3fc, with projicio-core 0.7.0.
 - 2026-12-12: `verne-gdb` reads a `.gdb` with geoplumb's file geodatabase
   reader and writes `features.gpkg` with geoplumb's GeoPackage writer, in place
   of GDAL, and is always built. `verne-cli`'s `gdb` feature and `verne-gdb`'s

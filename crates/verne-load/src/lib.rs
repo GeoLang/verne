@@ -31,6 +31,7 @@
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::path::Path;
+use std::time::Duration;
 
 use serde::Serialize;
 use verne_core::sidecar::{
@@ -56,6 +57,10 @@ const ESRI_DRAWING_INFO: &str = "esri-drawing-info";
 /// table of large polygons building a body ptolemy refuses; on a table of
 /// points this is what keeps the number of commits down.
 const BATCH_FEATURES: usize = 500;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+// reqwest's blocking client stops a request at 30 seconds in total unless told otherwise
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
@@ -216,6 +221,8 @@ impl Loader {
             ));
         }
         let client = reqwest::blocking::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(LoadError::Unreachable)?;
         Ok(Loader {

@@ -6,6 +6,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- 2026-12-17: an attachment request answered with an ArcGIS error in an HTTP 200,
+  as when the token expires, is left out and counted. The error was saved as the
+  photo and uploaded by `load`. An answer of another size than the service lists
+  is left out too.
+- 2026-12-17: requests to ArcGIS and to ptolemy stop after 10 minutes, not 30
+  seconds, so a page of large polygons or a large commit finishes. A request to
+  ArcGIS that gets no answer, or a 429, 502, 503 or 504, is sent up to four times.
 - 2026-12-17: `extract --since` writes no deletes for a layer it could not read to
   the end. When a service that does not page sent only its first records, every
   other feature was deleted in ptolemy on load. The report says how many features

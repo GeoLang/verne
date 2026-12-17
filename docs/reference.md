@@ -181,7 +181,10 @@ sync replica, which writes to the server. Both refusals are report rows with the
 reason.
 
 A failed request is an error naming the route, including an HTTP 200 whose body
-is an ArcGIS error object.
+is an ArcGIS error object. An attachment answered with one, or with a byte count
+other than the listed size, is left out and counted. A request that gets no
+answer, or a 429, 502, 503 or 504, is sent up to four times. A request stops
+after 10 minutes.
 
 ### Deltas
 
@@ -382,7 +385,8 @@ copy by name on the feature:
 - none, on a delete: nothing is deleted and it is printed
 
 There is no rollback. A load that fails part way leaves what it created, and the
-error names the route that refused it.
+error names the route that refused it. A request stops after 10 minutes and is
+not sent again.
 
 The loader creates the datasets itself, because ptolemy gives the creator an
 admin grant on a dataset and every write route checks the caller's role. A

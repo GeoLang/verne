@@ -36,6 +36,14 @@ const LONGEST_LIFETIME: Duration = Duration::from_secs(20_160 * 60);
 /// URL of a file on storage.
 const REDIRECTS: usize = 4;
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+// reqwest's blocking client stops a request at 30 seconds in total unless told otherwise
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+const READ_ATTEMPTS: u32 = 4;
+const FIRST_RETRY_WAIT: Duration = Duration::from_secs(1);
+const RETRIED_STATUSES: [u16; 4] = [429, 502, 503, 504];
+
 /// One request against the service.
 pub trait Fetch {
     /// GET, with `params` in the query string.
@@ -76,10 +84,14 @@ struct Minted {
 impl HttpFetch {
     pub fn new(credentials: Credentials) -> Result<Self, ArcgisError> {
         let built = |builder: reqwest::blocking::ClientBuilder| {
-            builder.build().map_err(|error| ArcgisError::Http {
-                route: "building the HTTP client".into(),
-                message: error.to_string(),
-            })
+            builder
+                .connect_timeout(CONNECT_TIMEOUT)
+                .timeout(REQUEST_TIMEOUT)
+                .build()
+                .map_err(|error| ArcgisError::Http {
+                    route: "building the HTTP client".into(),
+                    message: error.to_string(),
+                })
         };
         Ok(HttpFetch {
             client: built(reqwest::blocking::Client::builder())?,
@@ -206,27 +218,54 @@ impl HttpFetch {
             Some(token) => request.header("X-Esri-Authorization", format!("Bearer {token}")),
             None => request,
         };
-        let response = request.send().map_err(|error| ArcgisError::Http {
-            route: url.to_string(),
-            message: error.to_string(),
-        })?;
-        let status = response.status();
-        let bytes = response
-            .bytes()
-            .map_err(|error| ArcgisError::Http {
-                route: url.to_string(),
-                message: error.to_string(),
-            })?
-            .to_vec();
-        if !status.is_success() {
+        let answer = read(url, request)?;
+        if !answer.status.is_success() {
             return Err(ArcgisError::Refused {
                 route: url.to_string(),
-                status: status.as_u16(),
-                body: String::from_utf8_lossy(&bytes).into_owned(),
+                status: answer.status.as_u16(),
+                body: String::from_utf8_lossy(&answer.bytes).into_owned(),
             });
         }
-        Ok(bytes)
+        Ok(answer.bytes)
     }
+}
+
+struct Answer {
+    status: reqwest::StatusCode,
+    headers: reqwest::header::HeaderMap,
+    bytes: Vec<u8>,
+}
+
+fn send_once(request: reqwest::blocking::RequestBuilder) -> Result<Answer, reqwest::Error> {
+    let response = request.send()?;
+    Ok(Answer {
+        status: response.status(),
+        headers: response.headers().clone(),
+        bytes: response.bytes()?.to_vec(),
+    })
+}
+
+fn read(route: &str, request: reqwest::blocking::RequestBuilder) -> Result<Answer, ArcgisError> {
+    let unreachable = |error: reqwest::Error| ArcgisError::Http {
+        route: route.to_string(),
+        message: error.to_string(),
+    };
+    let mut wait = FIRST_RETRY_WAIT;
+    for _ in 1..READ_ATTEMPTS {
+        // reqwest clones no request whose url or body failed to build, and sending it gives that error
+        let Some(attempt) = request.try_clone() else {
+            break;
+        };
+        match send_once(attempt) {
+            Ok(answer) if !RETRIED_STATUSES.contains(&answer.status.as_u16()) => return Ok(answer),
+            Err(error) if error.is_timeout() && !error.is_connect() => {
+                return Err(unreachable(error));
+            }
+            _ => std::thread::sleep(wait),
+        }
+        wait *= 2;
+    }
+    send_once(request).map_err(unreachable)
 }
 
 impl Fetch for HttpFetch {
@@ -253,14 +292,11 @@ impl Fetch for HttpFetch {
             {
                 request = request.header("X-Esri-Authorization", format!("Bearer {token}"));
             }
-            let response = request.send().map_err(|error| ArcgisError::Http {
-                route: next.to_string(),
-                message: error.to_string(),
-            })?;
-            let status = response.status();
+            let answer = read(next.as_str(), request)?;
+            let status = answer.status;
             if status.is_redirection() {
-                let location = response
-                    .headers()
+                let location = answer
+                    .headers
                     .get(reqwest::header::LOCATION)
                     .and_then(|value| value.to_str().ok())
                     .ok_or_else(|| ArcgisError::BadShape {
@@ -275,21 +311,14 @@ impl Fetch for HttpFetch {
                 })?;
                 continue;
             }
-            let bytes = response
-                .bytes()
-                .map_err(|error| ArcgisError::Http {
-                    route: next.to_string(),
-                    message: error.to_string(),
-                })?
-                .to_vec();
             if !status.is_success() {
                 return Err(ArcgisError::Refused {
                     route: next.to_string(),
                     status: status.as_u16(),
-                    body: String::from_utf8_lossy(&bytes).into_owned(),
+                    body: String::from_utf8_lossy(&answer.bytes).into_owned(),
                 });
             }
-            return Ok(bytes);
+            return Ok(answer.bytes);
         }
         Err(ArcgisError::Http {
             route: url.to_string(),
@@ -326,6 +355,29 @@ pub fn json_post(
 ) -> Result<serde_json::Value, ArcgisError> {
     let bytes = fetch.post_form(url, &with_format(params))?;
     parse(url, &bytes)
+}
+
+pub fn attachment_file(
+    fetch: &dyn Fetch,
+    url: &str,
+    listed_size: Option<u64>,
+) -> Result<Vec<u8>, ArcgisError> {
+    let bytes = fetch.get(url, &[])?;
+    let size = bytes.len() as u64;
+    if listed_size == Some(size) {
+        return Ok(bytes);
+    }
+    // an attachment may be json itself, so only the service's error object is refused here
+    if let Err(refusal @ ArcgisError::Service { .. }) = parse(url, &bytes) {
+        return Err(refusal);
+    }
+    match listed_size {
+        Some(listed) => Err(ArcgisError::BadShape {
+            route: url.to_string(),
+            message: format!("{size} bytes, where the service lists the attachment at {listed}"),
+        }),
+        None => Ok(bytes),
+    }
 }
 
 fn with_format<'a>(params: &[(&'a str, String)]) -> Vec<(&'a str, String)> {

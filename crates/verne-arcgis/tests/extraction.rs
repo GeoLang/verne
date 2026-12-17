@@ -473,6 +473,47 @@ fn an_attachment_is_listed_per_feature_and_written_beside_the_sidecar() {
     );
 }
 
+fn run_with_blob(answered: &'static [u8], size: Option<usize>) -> Extraction {
+    let mut info = json!({ "id": 1, "name": "pic.json", "contentType": "application/json" });
+    if let Some(size) = size {
+        info["size"] = json!(size);
+    }
+    let (extraction, _directory) = run(Fake::new()
+        .json("", service_root())
+        .json("/0", wells_layer())
+        .json("/1", logs_table())
+        .answering("/0/query", wells_pages)
+        .answering("/1/query", logs_pages)
+        .json("/0/1/attachments", json!({ "attachmentInfos": [info] }))
+        .json("/0/2/attachments", json!({ "attachmentInfos": [] }))
+        .json("/0/3/attachments", json!({ "attachmentInfos": [] }))
+        .answering("/0/1/attachments/1", move |_| answered.to_vec()));
+    extraction
+}
+
+#[test]
+fn an_answer_that_is_not_the_attachment_is_left_out_with_the_reason() {
+    const EXPIRED: &[u8] = br#"{"error":{"code":498,"message":"Invalid token."}}"#;
+    const CUT_SHORT: &[u8] = b"half of a phot";
+    for (answered, size, reason) in [
+        (EXPIRED, Some(204_800), "(498): Invalid token."),
+        (EXPIRED, None, "(498): Invalid token."),
+        (CUT_SHORT, Some(204_800), "14 bytes"),
+    ] {
+        let extraction = run_with_blob(answered, size);
+        assert!(extraction.sidecar.attachments.is_empty());
+        let entries = format!("{:?}", extraction.sidecar.log.entries);
+        assert!(entries.contains(reason), "no {reason} in {entries}");
+    }
+}
+
+#[test]
+fn an_attachment_that_is_json_itself_is_carried() {
+    const LOG: &[u8] = br#"{"error":"pump 4 stopped"}"#;
+    let extraction = run_with_blob(LOG, Some(LOG.len()));
+    assert_eq!(extraction.sidecar.attachments.len(), 1);
+}
+
 #[test]
 fn a_layer_that_supports_it_is_listed_in_one_query_attachments_call() {
     let fake = fake_with_query_attachments();

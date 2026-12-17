@@ -27,7 +27,7 @@ use crate::changes::{
     self, AttachmentEdits, AttachmentRecord, ChangeFile, LayerChanges, LayerGen, RecordedGen,
     RecordedGens,
 };
-use crate::client::{Fetch, json, json_post};
+use crate::client::{Fetch, attachment_file, json, json_post};
 use crate::geometry::{EMPTY_GEOMETRY, EsriGeometry, Position};
 use crate::service::{DomainKind, Layer, text};
 use crate::verdict::{self, Pairing};
@@ -2310,7 +2310,7 @@ impl ArcgisSource {
                 ));
                 continue;
             };
-            let bytes = match self.attachment_blob(layer, oid, info.id) {
+            let bytes = match self.attachment_blob(layer, oid, info) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     carried.orphans.push(format!(
@@ -2754,7 +2754,7 @@ impl ArcgisSource {
                 diff.unchanged += 1;
                 continue;
             }
-            let bytes = match self.attachment_blob(layer, oid, info.id) {
+            let bytes = match self.attachment_blob(layer, oid, info) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     diff.left.push(format!(
@@ -2806,7 +2806,7 @@ impl ArcgisSource {
                 ));
                 continue;
             };
-            let bytes = match self.attachment_blob(layer, oid, info.id) {
+            let bytes = match self.attachment_blob(layer, oid, info) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     diff.left.push(format!(
@@ -2862,9 +2862,17 @@ impl ArcgisSource {
     }
 
     /// One listed attachment's bytes, off the route the service holds it at.
-    fn attachment_blob(&self, layer: &Layer, oid: &str, id: i64) -> Result<Vec<u8>, ArcgisError> {
-        let route = format!("{}/{}/{oid}/attachments/{id}", self.service.url, layer.id);
-        self.fetch.get(&route, &[])
+    fn attachment_blob(
+        &self,
+        layer: &Layer,
+        oid: &str,
+        info: &RawAttachmentInfo,
+    ) -> Result<Vec<u8>, ArcgisError> {
+        let route = format!(
+            "{}/{}/{oid}/attachments/{}",
+            self.service.url, layer.id, info.id
+        );
+        attachment_file(self.fetch.as_ref(), &route, info.size)
     }
 
     /// The object ids of the features these global ids name, asked of the
@@ -2924,8 +2932,7 @@ impl ArcgisSource {
             .url
             .as_deref()
             .ok_or("the change file names no URL to fetch it from")?;
-        self.fetch
-            .get(url, &[])
+        attachment_file(self.fetch.as_ref(), url, record.size)
             .map_err(|error| format!("the service would not hand it over ({error})"))
     }
 

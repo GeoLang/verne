@@ -262,6 +262,16 @@ impl Loader {
                 loaded.symbology.insert(plan.dataset.name.clone(), rule);
             }
             self.create_domains(plan, &id, &mut loaded)?;
+            // ptolemy fills a new feature's default subtype only once the subtypes exist
+            let mut subtypes: Vec<&NewSubtype> = plan.subtypes.iter().collect();
+            // ptolemy refuses a dataset's first subtype unless it is the default
+            subtypes.sort_by_key(|subtype| !subtype.is_default);
+            for subtype in subtypes {
+                let created = self.create_subtype(plan, &id, subtype, &loaded)?;
+                loaded
+                    .subtypes
+                    .insert((plan.dataset.name.clone(), subtype.name.clone()), created);
+            }
             let branch = self.create_branch(plan, &id)?;
             loaded
                 .branches
@@ -269,19 +279,6 @@ impl Loader {
             let committed = self.commit_features(plan, &branch, directory)?;
             if committed.features > 0 {
                 loaded.features.insert(plan.dataset.name.clone(), committed);
-            }
-        }
-        // subtypes only after every domain, because a subtype names one by id
-        for plan in &sidecar.datasets {
-            let id = &loaded.datasets[&plan.dataset.name];
-            // ptolemy refuses a dataset's first subtype unless it is the default
-            let mut subtypes: Vec<&NewSubtype> = plan.subtypes.iter().collect();
-            subtypes.sort_by_key(|subtype| !subtype.is_default);
-            for subtype in subtypes {
-                let created = self.create_subtype(plan, id, subtype, &loaded)?;
-                loaded
-                    .subtypes
-                    .insert((plan.dataset.name.clone(), subtype.name.clone()), created);
             }
         }
         for class in &sidecar.relationships {

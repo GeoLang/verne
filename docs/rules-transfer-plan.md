@@ -242,7 +242,7 @@ A rule is not carried, with a row giving the reason, when:
 
 The subset check runs at `verne inspect`, with no Ptolemy running, through
 Ptolemy's `ptolemy-arcade` crate. `verne-core` takes it as a git
-dependency, as the adapters take geoplumb. The crate has to expose a parse
+dependency, as `verne-gdb` takes geoplumb. The crate has to expose a parse
 that lists the functions an expression calls and the `FeatureSetByName`
 literals it passes, and an evaluation of a constraint rule over a row, used
 under Breaking rows below. One crate serves both Verne's verdict and

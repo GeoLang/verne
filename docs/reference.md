@@ -28,7 +28,7 @@ POSTs, because a list of object ids or a filter clause does not fit in a URL.
 Every adapter is pure Rust. The geodatabase adapter reads a `.gdb` directory
 with geoplumb's file geodatabase reader, so Esri's FileGDB SDK is never loaded.
 Building it needs cmake, for the libjpeg-turbo that geoplumb links. A mobile
-geodatabase (`.geodatabase`) is not read, see [TODO.md](../TODO.md).
+geodatabase (`.geodatabase`) is not read: GDAL opens it and returns no geometry.
 
 ## Usage
 

@@ -122,11 +122,6 @@ pub fn subtype_item(table: &Table) -> Option<Item> {
     }
 
     let mut losses = Vec::new();
-    if definition.default_subtype.is_some() {
-        losses.push(
-            "ptolemy's subtypes table has no column saying which code is the default, so a new feature gets no subtype unless something else picks one".to_string(),
-        );
-    }
     let assigned: Vec<String> = definition
         .subtypes
         .iter()

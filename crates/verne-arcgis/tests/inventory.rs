@@ -231,10 +231,6 @@ fn the_subtype_row_names_the_default_code_and_the_domain_swap() {
     assert!(subtypes.detail.contains("1 Active"), "{}", subtypes.detail);
     assert!(subtypes.detail.contains("default 1"), "{}", subtypes.detail);
     let shortfall = subtypes.verdict.shortfall();
-    assert!(
-        shortfall.contains("which code is the default"),
-        "{shortfall}"
-    );
     assert!(shortfall.contains("DepthRange"), "{shortfall}");
     assert!(shortfall.contains("swapped for ids"), "{shortfall}");
 }

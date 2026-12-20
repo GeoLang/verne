@@ -400,6 +400,7 @@ fn the_subtype_names_its_domain_and_leaves_the_id_to_the_loader() {
     let active = &wells.subtypes[0];
     assert_eq!(active.code, 1);
     assert_eq!(active.name, "Active");
+    assert!(active.is_default);
     assert_eq!(active.subtype_field, "status");
     assert_eq!(active.default_values["depth"], 100);
     assert_eq!(

@@ -852,6 +852,11 @@ fn subtypes_of(layer: &Layer, conversions: &mut Vec<Conversion>) -> Vec<NewSubty
             subtype_field: field.clone(),
             name: subtype.name.clone(),
             code,
+            is_default: layer
+                .default_subtype_code
+                .as_ref()
+                .and_then(serde_json::Value::as_i64)
+                == Some(i64::from(code)),
             default_values: subtype.default_values.clone(),
             domain_assignments: subtype
                 .domains

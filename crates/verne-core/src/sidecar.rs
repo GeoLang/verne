@@ -174,6 +174,7 @@ pub struct NewSubtype {
     pub subtype_field: String,
     pub name: String,
     pub code: i32,
+    pub is_default: bool,
     /// Field to default value, ptolemy's `default_values` unchanged.
     pub default_values: serde_json::Map<String, serde_json::Value>,
     /// Field to domain *name*. ptolemy's `domain_assignments` holds the id of a

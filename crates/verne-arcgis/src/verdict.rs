@@ -448,11 +448,6 @@ pub fn subtype_item(layer: &Layer) -> Option<Item> {
     }
 
     let mut losses = Vec::new();
-    if layer.default_subtype_code.is_some() {
-        losses.push(
-            "ptolemy's subtypes table has no column saying which code is the default, so a new feature gets no subtype unless something else picks one".to_string(),
-        );
-    }
     let assigned: Vec<String> = layer
         .subtypes
         .iter()

@@ -274,7 +274,10 @@ impl Loader {
         // subtypes only after every domain, because a subtype names one by id
         for plan in &sidecar.datasets {
             let id = &loaded.datasets[&plan.dataset.name];
-            for subtype in &plan.subtypes {
+            // ptolemy refuses a dataset's first subtype unless it is the default
+            let mut subtypes: Vec<&NewSubtype> = plan.subtypes.iter().collect();
+            subtypes.sort_by_key(|subtype| !subtype.is_default);
+            for subtype in subtypes {
                 let created = self.create_subtype(plan, id, subtype, &loaded)?;
                 loaded
                     .subtypes
@@ -659,6 +662,7 @@ impl Loader {
                 subtype_field: &subtype.subtype_field,
                 name: &subtype.name,
                 code: subtype.code,
+                is_default: subtype.is_default,
                 default_values: &subtype.default_values,
                 domain_assignments: assignments,
             },
@@ -844,6 +848,7 @@ struct SubtypeBody<'a> {
     subtype_field: &'a str,
     name: &'a str,
     code: i32,
+    is_default: bool,
     default_values: &'a serde_json::Map<String, serde_json::Value>,
     domain_assignments: serde_json::Map<String, serde_json::Value>,
 }

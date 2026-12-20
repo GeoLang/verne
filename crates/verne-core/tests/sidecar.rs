@@ -224,6 +224,7 @@ fn a_sidecar() -> Sidecar {
                 subtype_field: "status".into(),
                 name: "Active well".into(),
                 code: 1,
+                is_default: true,
                 default_values: defaults,
                 domain_assignments: assignments,
             }],

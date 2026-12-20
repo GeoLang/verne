@@ -321,31 +321,15 @@ fn subtypes_carry_their_codes_defaults_and_domain_names() {
     assert_eq!(active.subtype_field, "status");
     assert_eq!(active.name, "Active well");
     assert_eq!(active.code, 1);
-    assert_eq!(active.default_values["depth"], "100");
+    assert!(active.is_default);
+    assert_eq!(active.default_values["depth"], 100);
     // the domain is named, not identified: no id exists until the load runs
     assert_eq!(active.domain_assignments["depth"], "depth_range");
 
     let plugged = &wells.subtypes[1];
     assert_eq!(plugged.code, 2);
+    assert!(!plugged.is_default);
     assert!(plugged.domain_assignments.is_empty());
-}
-
-/// The definition XML declares each default's type in an attribute verne does
-/// not read, so a default arrives as text and the log says so.
-#[test]
-fn a_subtype_default_is_written_as_the_text_it_appears_as() {
-    let extracted = extract();
-    let note = extracted
-        .sidecar
-        .log
-        .entries
-        .iter()
-        .find(|entry| entry.detail.contains("subtype default value"))
-        .expect("the untyped defaults are logged");
-    let Action::CarriedWithLoss { losses } = &note.action else {
-        panic!("an untyped default is a loss: {note:?}");
-    };
-    assert!(losses[0].contains("Active well.depth"), "{losses:?}");
 }
 
 #[test]

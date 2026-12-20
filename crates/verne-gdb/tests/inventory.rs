@@ -244,10 +244,6 @@ fn subtypes_come_through_the_definition_xml() {
     assert!(subtypes.detail.contains("default 1"), "{}", subtypes.detail);
     assert_eq!(subtypes.verdict.outcome(), Outcome::Approximated);
     let shortfall = subtypes.verdict.shortfall();
-    assert!(
-        shortfall.contains("which code is the default"),
-        "{shortfall}"
-    );
     assert!(shortfall.contains("depth_range"), "{shortfall}");
 }
 

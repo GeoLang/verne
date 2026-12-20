@@ -531,6 +531,15 @@ fn place_domains(
     }
 }
 
+fn typed_default(table: &Table, field_name: &str, default: &str) -> Option<serde_json::Value> {
+    let field = table.fields.iter().find(|field| field.name == field_name)?;
+    match verdict::schema_field_type(&field.kind).0 {
+        "integer" => default.parse::<i64>().ok().map(serde_json::Value::from),
+        "float" => default.parse::<f64>().ok().map(serde_json::Value::from),
+        _ => Some(serde_json::Value::String(default.to_string())),
+    }
+}
+
 fn subtypes_of(table: &Table, conversions: &mut Vec<Conversion>) -> Vec<NewSubtype> {
     let definition = &table.definition;
     let Some(field) = &definition.subtype_field else {
@@ -558,11 +567,12 @@ fn subtypes_of(table: &Table, conversions: &mut Vec<Conversion>) -> Vec<NewSubty
         let mut domain_assignments = BTreeMap::new();
         for info in &subtype.fields {
             if let Some(default) = &info.default_value {
-                default_values.insert(
-                    info.name.clone(),
-                    serde_json::Value::String(default.clone()),
-                );
-                untyped.push(format!("{}.{}", subtype.name, info.name));
+                match typed_default(table, &info.name, default) {
+                    Some(value) => {
+                        default_values.insert(info.name.clone(), value);
+                    }
+                    None => untyped.push(format!("{}.{}", subtype.name, info.name)),
+                }
             }
             if let Some(domain) = &info.domain {
                 domain_assignments.insert(info.name.clone(), domain.clone());
@@ -572,6 +582,7 @@ fn subtypes_of(table: &Table, conversions: &mut Vec<Conversion>) -> Vec<NewSubty
             subtype_field: field.clone(),
             name: subtype.name.clone(),
             code,
+            is_default: definition.default_subtype.as_deref() == Some(subtype.code.as_str()),
             default_values,
             domain_assignments,
         });
@@ -583,7 +594,7 @@ fn subtypes_of(table: &Table, conversions: &mut Vec<Conversion>) -> Vec<NewSubty
             detail: format!("{} subtype default value{}", untyped.len(), plural(untyped.len())),
             destination: Some(format!("subtypes of {}", table.name)),
             losses: vec![format!(
-                "the defaults ({}) come out of the definition XML, which declares each one's type in an attribute verne does not read, so they were written as the text they appear as",
+                "the defaults ({}) are not values of their field's type, and ptolemy refuses a default of another type, so they were not written",
                 untyped.join(", ")
             )],
         });

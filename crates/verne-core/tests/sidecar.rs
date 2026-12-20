@@ -177,7 +177,7 @@ fn a_sidecar() -> Sidecar {
     let mut assignments = BTreeMap::new();
     assignments.insert("depth".to_string(), "depth_range".to_string());
     let mut defaults = serde_json::Map::new();
-    defaults.insert("depth".to_string(), serde_json::json!("100"));
+    defaults.insert("depth".to_string(), serde_json::json!(100));
 
     let mut log = ExtractionLog::new("operator@example.test");
     log.carried(&faithful("wells"), "features.gpkg:wells");

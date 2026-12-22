@@ -97,6 +97,28 @@ fn plain_points_are_faithful() {
 }
 
 #[test]
+fn references_and_the_spaces_beside_them_stay_in_the_text() {
+    let body = format!(
+        r##"<Folder><name>
+          Wells &amp; Springs &lt;A&#38;B&gt; &#xE9;t&#233; &custom; <![CDATA[ & more]]>
+        </name>{}</Folder>
+        <NetworkLink><name>R&amp;D</name><Link><href>http://host/a?b=1&amp;c=2</href></Link></NetworkLink>"##,
+        point("a")
+    );
+    let items = inventory(&doc(&body));
+    let features = only(&items, ItemKind::FeatureCollection);
+    assert!(
+        features
+            .location
+            .contains("Folder[Wells & Springs <A&B> été &custom;  & more]"),
+        "{}",
+        features.location
+    );
+    let link = only(&items, ItemKind::ExternalReference);
+    assert_eq!(link.detail, "R&D -> http://host/a?b=1&c=2");
+}
+
+#[test]
 fn mixed_geometry_types_are_carried() {
     let body = format!(
         "<Folder><name>Mixed</name>{}<Placemark><name>p</name><Polygon><outerBoundaryIs><LinearRing><coordinates>0,0 1,0 1,1 0,0</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark></Folder>",

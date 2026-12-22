@@ -75,7 +75,7 @@ enum Command {
         #[arg(
             long,
             value_name = "UUID",
-            help = "Attach every dataset to this ptolemy project, which makes it private. Attribute rules that read another dataset need it. Refused for a delta"
+            help = "Attach every dataset to this ptolemy project, so its members can read it. Attribute rules that read another dataset need it. Refused for a delta"
         )]
         project: Option<uuid::Uuid>,
     },

@@ -518,7 +518,7 @@ dataset it reads:
 verne load ./water-extract --ptolemy http://localhost:3000 --project <project uuid>
 ```
 
-`--project` attaches every dataset to that project, which makes each one private:
+`--project` attaches every dataset to that project. A new dataset is private, so
 only the project's members and users with a grant can read it. The token's user
 must be `editor` or `owner` of the project. ptolemy refuses a tool token on that
 route, so use a token with the `editor` or `admin` role. A delta does not take
@@ -531,7 +531,8 @@ features sent to a check use the same batches.
 Z and M values are kept: the WKB uses the ISO encoding and PostGIS stores both.
 The dataset's `geometry_type` names only 2D shapes, and the report says so.
 
-On a delta, `verne load` finds each dataset by name and its `main` branch,
+On a delta, `verne load` finds each dataset by name and its `main` branch, and
+fails before its first write when two datasets it can read have that name. It
 checks the whole delta, commits the operations and applies the attachment edits,
 see [Deltas](#deltas) for the check and the token it needs. An add is an upload. A
 replacement deletes the loaded copy and then uploads the new bytes, since

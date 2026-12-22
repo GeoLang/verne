@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::{BytesRef, BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
 use crate::KmlError;
@@ -193,7 +194,6 @@ struct Walk {
 
 pub fn scan(xml: &str) -> Result<Scan, KmlError> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
     let mut walk = Walk::default();
     loop {
         match reader.read_event()? {
@@ -205,6 +205,8 @@ pub fn scan(xml: &str) -> Result<Scan, KmlError> {
             }
             Event::Text(e) => walk.text.push_str(&e.decode()?),
             Event::CData(e) => walk.text.push_str(&String::from_utf8_lossy(e.as_ref())),
+            // quick-xml gives each entity and character reference as an event of its own
+            Event::GeneralRef(e) => walk.text.push_str(&reference_text(&e)?),
             Event::Eof => break,
             _ => {}
         }
@@ -626,6 +628,17 @@ impl Walk {
             .altitude_hints
             .insert(name.to_string());
     }
+}
+
+fn reference_text(reference: &BytesRef<'_>) -> Result<String, KmlError> {
+    if let Some(character) = reference.resolve_char_ref()? {
+        return Ok(character.to_string());
+    }
+    let name = reference.decode()?;
+    Ok(match resolve_predefined_entity(&name) {
+        Some(text) => text.to_string(),
+        None => format!("&{name};"),
+    })
 }
 
 fn attr(e: &BytesStart<'_>, key: &str) -> Result<Option<String>, KmlError> {

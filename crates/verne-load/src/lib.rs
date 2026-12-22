@@ -121,6 +121,11 @@ pub enum LoadError {
         "ptolemy holds no dataset named {name}; an incremental load commits onto the datasets a full load created, and nothing here creates one"
     )]
     MissingDataset { name: String },
+    #[error(
+        "ptolemy lists more than one dataset named {name}, and an incremental load finds its dataset by name: {}",
+        .ids.join(", ")
+    )]
+    AmbiguousDataset { name: String, ids: Vec<String> },
     #[error("the dataset {name} has no \"main\" branch, so the delta has nowhere to be committed")]
     MissingBranch { name: String },
     #[error(
@@ -389,16 +394,21 @@ impl Loader {
         let mut loaded = Loaded::default();
         let held = self.get(&format!("{API}/datasets"))?;
         for plan in &sidecar.datasets {
-            let dataset =
-                named_id(&held, &plan.dataset.name).ok_or_else(|| LoadError::MissingDataset {
-                    name: plan.dataset.name.clone(),
-                })?;
+            let name = plan.dataset.name.clone();
+            let dataset = match named_ids(&held, &name).as_slice() {
+                [id] => id.clone(),
+                [] => return Err(LoadError::MissingDataset { name }),
+                ids => {
+                    let ids = ids.to_vec();
+                    return Err(LoadError::AmbiguousDataset { name, ids });
+                }
+            };
             let branches = self.get(&format!("{API}/datasets/{dataset}/branches"))?;
-            let branch = named_id(&branches, BRANCH).ok_or_else(|| LoadError::MissingBranch {
-                name: plan.dataset.name.clone(),
-            })?;
-            loaded.datasets.insert(plan.dataset.name.clone(), dataset);
-            loaded.branches.insert(plan.dataset.name.clone(), branch);
+            let branch = named_ids(&branches, BRANCH)
+                .pop()
+                .ok_or_else(|| LoadError::MissingBranch { name: name.clone() })?;
+            loaded.datasets.insert(name.clone(), dataset);
+            loaded.branches.insert(name, branch);
         }
         let plans = self.changed_covering_first(sidecar, directory, &loaded)?;
         self.check_delta(&plans, directory, &loaded)?;
@@ -944,14 +954,14 @@ impl Method {
     }
 }
 
-/// The id of the row called `name` in a listed array, `None` when the answer
-/// is not an array or nothing in it carries that name.
-fn named_id(listed: &serde_json::Value, name: &str) -> Option<String> {
-    listed.as_array()?.iter().find_map(|row| {
-        (row.get("name")?.as_str()? == name)
-            .then(|| row.get("id")?.as_str().map(str::to_string))
-            .flatten()
-    })
+fn named_ids(listed: &serde_json::Value, name: &str) -> Vec<String> {
+    listed
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["name"] == name)
+        .filter_map(|row| row["id"].as_str().map(str::to_string))
+        .collect()
 }
 
 fn id_of(route: &str, body: &serde_json::Value) -> Result<String, LoadError> {

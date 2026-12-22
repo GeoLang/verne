@@ -223,6 +223,31 @@ fn a_replacement_deletes_the_loaded_copy_before_uploading_the_new_bytes() {
     assert_eq!(loaded.attachments["photo.png"], "uploaded-1");
 }
 
+#[test]
+fn a_delta_refuses_a_dataset_name_ptolemy_lists_twice() {
+    let ptolemy = Ptolemy::answering(|_| {
+        ok(&serde_json::json!([
+            { "id": "dataset-1", "name": "Wells" },
+            { "id": "dataset-2", "name": "Wells" },
+        ]))
+    });
+    let (sidecar, directory) = a_delta(vec![replacement("photo.png")]);
+
+    let refusal = Loader::new(&ptolemy.url, "a-token")
+        .expect("the URL is one ptolemy could be at")
+        .load(&sidecar, directory.path())
+        .expect_err("two datasets have the name");
+
+    assert!(
+        refusal.to_string().contains("dataset-1, dataset-2"),
+        "{refusal}"
+    );
+    assert_eq!(
+        ptolemy.calls(),
+        [("GET".to_string(), "/api/v1/datasets".to_string())]
+    );
+}
+
 /// A delete finds the loaded copy the same way and uploads nothing.
 #[test]
 fn a_delete_removes_the_loaded_copy_and_uploads_nothing() {

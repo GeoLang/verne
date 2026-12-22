@@ -22,11 +22,15 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- 2026-12-22: a delta fails before its first write when ptolemy lists two datasets
+  with the name it looks for. Ptolemy dataset names are unique per creator now.
 - 2026-12-22: date and time columns are `date` in ptolemy, not `string`, and a null
   attribute is written as a null.
 
 ### Fixed
 
+- 2026-12-22: `&`, `<`, `>`, character references and the spaces beside them are
+  kept in KML names and links. They were dropped.
 - 2026-12-22: the codes of an integer or float domain are JSON numbers and a date
   range domain has date bounds. Ptolemy refused both domains, so the load stopped.
 - 2026-12-22: `&`, `<`, `>` and quotes in subtype names and other values of a

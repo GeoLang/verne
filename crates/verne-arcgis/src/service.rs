@@ -8,6 +8,7 @@
 //! integer domain and a string on a string one.
 
 use serde::Deserialize;
+use verne_core::EsriAttributeRule;
 
 use crate::changes::LayerGen;
 
@@ -44,6 +45,8 @@ pub struct Service {
     /// is the cursor a later delta sends back. Empty where the service
     /// publishes none, and then a delta has nothing to ask about.
     pub layer_server_gens: Vec<LayerGen>,
+    pub supports_query_data_elements: bool,
+    pub topology_layer_ids: Vec<i64>,
     pub layers: Vec<Layer>,
 }
 
@@ -58,10 +61,11 @@ impl Layer {
     /// structure and a raster layer is a picture: neither answers `/query`
     /// with features.
     pub fn queryable(&self) -> bool {
-        !matches!(
-            self.kind.as_deref(),
-            Some("Group Layer") | Some("Raster Layer")
-        )
+        !self.topology_member
+            && !matches!(
+                self.kind.as_deref(),
+                Some("Group Layer") | Some("Raster Layer") | Some("Topology Layer")
+            )
     }
 }
 
@@ -79,6 +83,9 @@ pub struct Layer {
     /// itself a group: a MapServer's layer tree, flat on a FeatureServer.
     pub parent_layer: Option<String>,
     pub sub_layers: Vec<String>,
+    pub sub_layer_ids: Vec<i64>,
+    // an error or dirty area layer listed in a topology layer's subLayerIds
+    pub topology_member: bool,
     /// `isDataVersioned`: the data behind the layer is versioned in the
     /// enterprise geodatabase serving it.
     pub versioned: bool,
@@ -120,6 +127,8 @@ pub struct Layer {
     pub relationships: Vec<RelationshipEnd>,
     /// Filled by a count query, not by the layer resource.
     pub count: Option<u64>,
+    pub catalog_id: Option<String>,
+    pub attribute_rules: Vec<serde_json::Value>,
 }
 
 #[derive(Debug)]
@@ -143,9 +152,8 @@ pub struct Domain {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DomainKind {
     /// Code and label pairs. A code arrives as a JSON number on an integer
-    /// domain and a string on a string one; both are kept as text, which is
-    /// how the sidecar writes coded values.
-    Coded(Vec<(String, String)>),
+    /// domain and a string on a string one.
+    Coded(Vec<(serde_json::Value, String)>),
     Range {
         min: Option<f64>,
         max: Option<f64>,
@@ -206,6 +214,10 @@ struct RawService {
     #[serde(default)]
     change_tracking_info: Option<serde_json::Value>,
     #[serde(default)]
+    supports_query_data_elements: bool,
+    #[serde(default)]
+    controller_dataset_layers: Option<RawControllerDatasetLayers>,
+    #[serde(default)]
     layers: Vec<RawListed>,
     #[serde(default)]
     tables: Vec<RawListed>,
@@ -214,6 +226,13 @@ struct RawService {
 #[derive(Deserialize)]
 struct RawListed {
     id: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawControllerDatasetLayers {
+    #[serde(default, deserialize_with = "null_default")]
+    topology_layer_ids: Vec<i64>,
 }
 
 #[derive(Deserialize)]
@@ -227,6 +246,8 @@ struct RawLayer {
     parent_layer: Option<RawNamed>,
     #[serde(default, deserialize_with = "null_default")]
     sub_layers: Vec<RawNamed>,
+    #[serde(default, deserialize_with = "null_default")]
+    sub_layer_ids: Vec<i64>,
     #[serde(default)]
     is_data_versioned: bool,
     #[serde(default)]
@@ -412,6 +433,11 @@ pub fn parse_service(json: &serde_json::Value) -> Result<(ServiceHead, Vec<i64>)
                 .any(|held| held.trim() == "ChangeTracking"),
             change_generations: tracking.is_some(),
             layer_server_gens: tracking.unwrap_or_default(),
+            supports_query_data_elements: raw.supports_query_data_elements,
+            topology_layer_ids: raw
+                .controller_dataset_layers
+                .map(|layers| layers.topology_layer_ids)
+                .unwrap_or_default(),
         },
         ids,
     ))
@@ -424,6 +450,8 @@ pub struct ServiceHead {
     pub change_tracking: bool,
     pub change_generations: bool,
     pub layer_server_gens: Vec<LayerGen>,
+    pub supports_query_data_elements: bool,
+    pub topology_layer_ids: Vec<i64>,
 }
 
 pub fn parse_layer(json: &serde_json::Value) -> Result<Layer, String> {
@@ -468,6 +496,8 @@ pub fn parse_layer(json: &serde_json::Value) -> Result<Layer, String> {
             .into_iter()
             .filter_map(|held| held.name)
             .collect(),
+        sub_layer_ids: raw.sub_layer_ids,
+        topology_member: false,
         versioned: raw.is_data_versioned,
         geometry_type: raw.geometry_type.filter(|kind| kind != "esriGeometryNull"),
         has_z: raw.has_z,
@@ -512,7 +542,125 @@ pub fn parse_layer(json: &serde_json::Value) -> Result<Layer, String> {
             })
             .collect(),
         count: None,
+        catalog_id: None,
+        attribute_rules: Vec::new(),
         name: raw.name,
+    })
+}
+
+pub struct DataElement {
+    pub layer_id: i64,
+    pub catalog_id: Option<String>,
+    pub attribute_rules: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawDataElements {
+    layer_data_elements: Vec<RawLayerDataElement>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawLayerDataElement {
+    layer_id: i64,
+    data_element: RawDataElement,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawDataElement {
+    #[serde(default, rename = "catalogID")]
+    catalog_id: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    attribute_rules: Vec<serde_json::Value>,
+}
+
+pub fn parse_data_elements(json: &serde_json::Value) -> Result<Vec<DataElement>, String> {
+    let raw: RawDataElements =
+        serde_json::from_value(json.clone()).map_err(|error| error.to_string())?;
+    Ok(raw
+        .layer_data_elements
+        .into_iter()
+        .map(|element| DataElement {
+            layer_id: element.layer_id,
+            catalog_id: element.data_element.catalog_id.filter(|id| !id.is_empty()),
+            attribute_rules: element.data_element.attribute_rules,
+        })
+        .collect())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAttributeRule {
+    name: String,
+    #[serde(rename = "type")]
+    rule_type: String,
+    evaluation_order: i32,
+    #[serde(default)]
+    field_name: Option<String>,
+    subtype_code: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    subtype_codes: Vec<i32>,
+    #[serde(default)]
+    description: Option<String>,
+    error_number: i32,
+    #[serde(default)]
+    error_message: Option<String>,
+    user_editable: bool,
+    is_enabled: bool,
+    references_external_service: bool,
+    exclude_from_client_evaluation: bool,
+    script_expression: String,
+    #[serde(default, deserialize_with = "null_default")]
+    triggering_events: Vec<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    triggering_fields: Vec<String>,
+    #[serde(default)]
+    check_parameters: Option<RawPropertySet>,
+    #[serde(default)]
+    category: Option<i64>,
+    severity: i32,
+    #[serde(default)]
+    tags: Option<String>,
+    batch: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPropertySet {
+    #[serde(default, deserialize_with = "null_default")]
+    property_set_items: Vec<serde_json::Value>,
+}
+
+pub fn attribute_rule(json: &serde_json::Value) -> Result<EsriAttributeRule, String> {
+    let raw = RawAttributeRule::deserialize(json)
+        .map_err(|error| format!("verne cannot read the rule the service sent: {error}"))?;
+    let stated = |text: Option<String>| text.filter(|text| !text.is_empty());
+    Ok(EsriAttributeRule {
+        name: raw.name,
+        rule_type: raw.rule_type,
+        triggering_events: raw.triggering_events,
+        triggering_fields: raw.triggering_fields,
+        evaluation_order: raw.evaluation_order,
+        field_name: stated(raw.field_name),
+        subtype_code: raw.subtype_code,
+        subtype_codes: raw.subtype_codes,
+        description: stated(raw.description),
+        error_number: raw.error_number,
+        error_message: stated(raw.error_message),
+        severity: raw.severity,
+        user_editable: raw.user_editable,
+        is_enabled: raw.is_enabled,
+        references_external_service: raw.references_external_service,
+        exclude_from_client_evaluation: raw.exclude_from_client_evaluation,
+        script_expression: raw.script_expression,
+        has_check_parameters: raw
+            .check_parameters
+            .is_some_and(|set| !set.property_set_items.is_empty()),
+        category: raw.category,
+        tags: stated(raw.tags),
+        batch: raw.batch,
     })
 }
 
@@ -538,9 +686,8 @@ fn domain(raw: RawDomain) -> Option<Domain> {
             raw.coded_values
                 .into_iter()
                 .map(|value| {
-                    let code = text(&value.code);
-                    let label = value.name.unwrap_or_else(|| code.clone());
-                    (code, label)
+                    let label = value.name.unwrap_or_else(|| text(&value.code));
+                    (value.code, label)
                 })
                 .collect(),
         ),

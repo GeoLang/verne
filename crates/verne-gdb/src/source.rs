@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use geoplumb::elements::Geodatabase;
-use verne_core::{Item, Source, SourceDescription};
+use verne_core::{Item, RowCheckError, Source, SourceDescription};
 
 use crate::{scan, verdict};
 
@@ -33,6 +33,8 @@ pub enum GdbError {
     },
     #[error("cannot read the features of {table}: {message}")]
     Features { table: String, message: String },
+    #[error("cannot check the extracted rows: {0}")]
+    Rows(#[from] RowCheckError),
     #[error("cannot write {path}: {source}")]
     Write {
         path: String,

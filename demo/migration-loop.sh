@@ -7,7 +7,8 @@
 #   SERVICE_URL          the FeatureServer to migrate (default: Esri's public
 #                        Wildfire sample, read-only shared infrastructure)
 #   PTOLEMY_URL          a running ptolemy, e.g. http://localhost:3000
-#   VERNE_PTOLEMY_TOKEN  a bearer token with the editor or admin role
+#   VERNE_PTOLEMY_TOKEN  a tool token with the scopes ptolemy:read, ptolemy:write
+#                        and ptolemy:arcgis-delta, see "Deltas" in docs/reference.md
 #   OUT                  working directory (default: ./migration-demo)
 #
 #   --force-ops   mutate a copy of the full extraction before the delta, so the
@@ -21,7 +22,7 @@ set -euo pipefail
 SERVICE_URL="${SERVICE_URL:-https://sampleserver6.arcgisonline.com/arcgis/rest/services/Wildfire/FeatureServer}"
 OUT="${OUT:-./migration-demo}"
 : "${PTOLEMY_URL:?set PTOLEMY_URL to a running ptolemy}"
-: "${VERNE_PTOLEMY_TOKEN:?set VERNE_PTOLEMY_TOKEN to an editor bearer token}"
+: "${VERNE_PTOLEMY_TOKEN:?set VERNE_PTOLEMY_TOKEN to a tool token with the ptolemy:arcgis-delta scope}"
 
 FORCE_OPS=false
 [[ "${1:-}" == "--force-ops" ]] && FORCE_OPS=true

@@ -69,6 +69,12 @@ fn answer(
                 .collect();
             ok(&serde_json::Value::Array(held))
         }
+        ("GET", path) if path == format!("/api/v1/datasets/{DATASET}/topology-rules") => {
+            ok(&serde_json::json!([]))
+        }
+        ("POST", "/api/v1/checks") => created(&serde_json::json!({ "id": "check" })),
+        ("POST", "/api/v1/checks/check/edits") => no_content(),
+        ("POST", "/api/v1/checks/check/run") => ok(&serde_json::json!({ "violations": [] })),
         ("POST", path) if path == format!("/api/v1/branches/{BRANCH}/commit") => {
             created(&serde_json::json!({ "id": "committed" }))
         }
@@ -127,14 +133,20 @@ fn a_delta(ops: Vec<AttachmentOp>) -> (Sidecar, tempfile::TempDir) {
                 srid: 4326,
                 geometry_type: "point".into(),
                 created_by: "verne-load test".into(),
+                native_srid: None,
+                native_crs_wkt: None,
+                source_catalog_id: None,
             },
             schema: NewSchema { fields: Vec::new() },
             domains: Vec::new(),
             subtypes: Vec::new(),
+            attribute_rules: Vec::new(),
         }],
         relationships: Vec::new(),
         attachments: ops,
         log: ExtractionLog::new("verne-load test"),
+        topology_rules: Vec::new(),
+        breaking_rows: Vec::new(),
     };
     (sidecar, directory)
 }

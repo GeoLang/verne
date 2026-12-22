@@ -90,22 +90,70 @@ source verne failed to read does not look like an empty one.
 
 Inventoried: feature classes and tables with their fields, aliases and domain
 bindings, the system and `__ATTACH` tables, feature datasets, coded and range
-domains, subtypes, relationship classes, attachments, annotation and dimension
-classes, layer metadata records, and every catalogue item geoplumb reads no
-definition for.
+domains, subtypes, relationship classes, attribute rules, topologies and their
+rules, attachments, annotation and dimension classes, layer metadata records,
+and every catalogue item geoplumb reads no definition for.
 
-geoplumb does not model subtypes, so verne reads them from the layer definition
-XML.
-It also does not model annotation text and symbology, topologies and their
-rules, geometric and utility networks, parcel fabrics, terrains, mosaic
-datasets, relationship rules, attribute rules or contingent values. Verne names
-those from the catalogue and carries nothing of them.
+geoplumb does not model subtypes, attribute rules or topologies, so verne reads
+them from the definition XML in the catalogue.
+It also does not model annotation text and symbology, geometric and utility
+networks, parcel fabrics, terrains, mosaic datasets, relationship rules or
+contingent values. Verne names those from the catalogue and carries nothing of
+them.
 
 The adapter's tests need GDAL's python bindings (`python3-gdal`).
 `crates/verne-gdb/tests/fixture.py` builds the test
-geodatabases at test time. GDAL cannot write Esri subtypes, an annotation class
-or a topology, so the fixture writes those parts as definition XML straight into
-the catalogue.
+geodatabases at test time. GDAL cannot write Esri subtypes, attribute rules, an
+annotation class or a topology, so the fixture writes those parts as definition
+XML straight into the catalogue.
+
+### Attribute rules
+
+Each attribute rule is one report row at its class. A carried rule keeps its
+Arcade text byte for byte, with its type, triggers, target field, order,
+subtypes, triggering fields, error message, error number, severity, description,
+and its enabled, editable and batch flags. Ptolemy has no field for the
+exclusion from client evaluation, the category, the tags or the check
+parameters, so a rule with one of those is approximated.
+
+A rule is unsupported, with the reason, when:
+
+- its Arcade does not parse, or uses a function outside the subset in ptolemy's
+  reference, such as `NextSequenceValue`
+- it references an external service
+- it passes `FeatureSetByName` something other than a string literal, or names a
+  class the source does not have
+- it names `FeatureSetByRelationshipName`: ptolemy finds related rows by feature
+  id, and the loaded rows relate by the origin's key field
+- it has no Arcade, as a Data Reviewer check has none
+- ptolemy would refuse to create it, as it does a constraint or validation rule
+  with no error message
+- verne cannot read one of its values
+
+A rule that reads another class says so in its row, because loading it needs
+`verne load --project`.
+
+### Topology rules
+
+A topology is one row, approximated: ptolemy has its rules and not the topology
+that groups them, the ranks, or the recorded errors and exceptions. Each rule is
+a row of its own. These are carried, with the cluster tolerance and the
+reference it is in:
+
+| ArcGIS Pro | ptolemy |
+|---|---|
+| Must Not Overlap (polygon) | `polygons_must_not_overlap` |
+| Must Not Have Gaps | `polygons_must_not_have_gaps` |
+| Must Be Covered By | `must_be_covered_by_feature` |
+| Must Be Covered By Feature Class Of (polygon) | `must_be_covered_by_dataset` |
+| Must Not Self-Intersect | `lines_must_not_self_intersect` |
+| Must Not Have Dangles | `lines_must_not_have_dangles` |
+| Endpoint Must Be Covered By | `line_endpoints_must_be_covered_by` |
+
+Every other rule is unsupported. So is a rule with a recorded error or
+exception, and every rule of a topology that has dirty areas, since ptolemy
+creates a rule only over data that keeps it. The row gives the counts. The
+`T_<id>_*` error classes are not extracted and have no rows.
 
 ### What a plain conversion loses
 
@@ -135,9 +183,19 @@ side is outside that layer is reported and not followed.
 
 Inventoried: layers and tables with their fields, aliases and domain bindings,
 coded and range domains, subtypes with their defaults and per-subtype domain
-assignments, relationships as both ends describe them, attachments, each
+assignments, attribute rules, relationships as both ends describe them, attachments, each
 layer's drawing info, time settings, metadata records, annotation and dimension
 layers, and whether the service fronts versioned data.
+
+Attribute rules come from `queryDataElements` and get the same rows as in a
+geodatabase. Only a service with `supportsQueryDataElements` has that resource,
+which Esri documents for non-hosted feature services from 10.6. Any other
+feature service gets one unsupported row, because whether its data has rules is
+unknown, and a map service gets one for attribute and topology rules together.
+
+The REST API does not expose topology rules. A topology layer is one unsupported
+row naming its error layers, and none of them is queried or extracted. Extract
+the geodatabase behind the service to carry the rules.
 
 A map service adds three kinds of row:
 
@@ -164,7 +222,7 @@ Features are fetched a page at a time, `maxRecordCount` per page, ordered by the
 object id field, until the service stops setting `exceededTransferLimit`. A layer
 that caps its answers and cannot page is fetched once, and the log says the rest
 was not fetched. A Date attribute arrives as epoch milliseconds and is written as
-RFC 3339 text, because the schema declares the column a string.
+the RFC 3339 text ptolemy's `date` type takes.
 
 Attachments are listed through `queryAttachments` where the layer supports it
 and one feature at a time where it does not. Each blob is downloaded and
@@ -238,6 +296,37 @@ Attachment edits are carried on both paths:
   attachments in place. Two attachments of one name on one feature are counted
   and skipped.
 
+`verne load` first sends every operation of the delta through ptolemy's check
+routes. Domains, subtypes, constraint rules and topology rules run over the
+operations applied to each `main`. If the check finds any violation, no batch is
+committed, and `verne load` prints every violation and adds it to the log in the
+delta's `sidecar.json`. A dataset that covers another in a topology rule is
+checked and committed before the one it covers.
+
+Calculation rules do not run on a delta, so the values ArcGIS computed are kept.
+ptolemy allows that only for a tool token, so a delta needs `VERNE_PTOLEMY_TOKEN`
+to be an HS256 JWT signed with ptolemy's `PLATFORM_JWT_SECRET` and with these
+claims:
+
+```json
+{
+  "sub": "<the user who ran the full load>",
+  "exp": 1798761600,
+  "token_use": "tool",
+  "scope": ["ptolemy:read", "ptolemy:write", "ptolemy:arcgis-delta"]
+}
+```
+
+`sub` must have a write grant on every dataset, which the user who ran the full
+load has. A token with a `role`, `admin` included, is refused with a message that
+names the scopes. The same tool token can run a full load without `--project`.
+
+ptolemy checks each commit again. A delta of more than 500 operations on one
+dataset is several commits, so a topology rule that holds only once two of them
+are applied passes the check and is refused at the first one. A delta
+that moves or deletes a covering feature together with the feature it covers is
+refused by the check, because the covering dataset is checked first.
+
 Not carried by a delta, and named in the log: relationship classes are not
 diffed, a layer with no object id field cannot be paired, and a layer that
 disappeared from the service keeps its features in ptolemy.
@@ -256,7 +345,8 @@ features/       one file per dataset, one JSON line per feature, each line an
                 the original geometry beside it
 attachments/    the attachment blobs, one file each
 sidecar.json    datasets, column schemas, coded and range domains, subtypes,
-                relationship classes, attachments, symbology, and the log
+                attribute rules, topology rules, relationship classes,
+                attachments, symbology, breaking rows, and the log
 ```
 
 An extraction of a service that publishes a generation window also writes
@@ -264,15 +354,40 @@ An extraction of a service that publishes a generation window also writes
 also writes `object-ids/`. Only a later `--since` reads these.
 
 The structs in `sidecar.json` match ptolemy's request bodies field for field, so
-the loader posts them without translating. Four fields differ:
+the loader posts them without translating. These fields differ:
 
 - A subtype's `domain_assignments` names its domains, and a relationship class
-  names its two datasets. Those rows have no ids until the load creates them,
+  and a topology rule name their datasets. Those rows have no ids until the load creates them,
   so the sidecar holds names and the loader substitutes the ids.
 - An attachment names a file in `attachments/`, and the loader base64-encodes it
   into the body.
 - A dataset's drawing info is the source's own document. The loader wraps it in
   a tag naming its format and posts it as ptolemy's free-form symbol.
+
+A dataset also has the reference its original geometry is in, `native_srid` or
+`native_crs_wkt`, and `source_catalog_id`, the id ArcGIS knows the class by,
+which is how ptolemy finds the dataset a rule names in `FeatureSetByName`.
+
+### Breaking rows
+
+Ptolemy refuses a commit with a row that breaks a domain, a subtype, a column
+type or a geometry type, and refuses to create a constraint rule that a stored
+row breaks. A full extraction runs the same checks, with ptolemy's own code,
+over every row it wrote. A row that fails is still written. It is listed in
+`breaking_rows` with its dataset, the rule, its object id, its feature id and
+the message, and the log has one entry per rule that is broken. `verne load`
+stops before its first request while there are any. Fix the rows in ArcGIS and
+extract again.
+
+Constraint rules are evaluated for rows as they are. When a rule computes with
+geometry, filters or orders a FeatureSet, or reads its distinct values or
+statistics, only PostGIS can answer, so verne does not check that rule. The log
+says so, and ptolemy checks the rows when the load creates the rule. A rule that
+raises an error on a row breaks it, as in ptolemy. A geodatabase rule that reads
+`$feature.OBJECTID` does that on every row, because OBJECTID is the
+geodatabase's feature id and not a property. A disabled rule is not evaluated.
+
+A delta checks no rows. The load sends it to ptolemy's check first.
 
 ### Why the features are written twice
 
@@ -335,11 +450,22 @@ Each Esri field alias goes onto ptolemy's dataset schema as the field's `alias`.
 ptolemy stores it and no screen in the platform shows it yet, which the report
 says.
 
-Column types map onto ptolemy's six schema field types: string, integer, float,
-boolean, array and object. A date, a binary column or a list gets the nearest
+Column types map onto ptolemy's schema field types: string, integer, float,
+boolean, array, object and date. A date and time column is a `date`. A
+geodatabase value with no time zone is written as UTC, and the log counts them.
+A date-only or time-only column, a binary column or a list gets the nearest
 type, and the report and the log name the column and its source type. A binary
 column is declared a string and no value is written into it. Bytes reach
 ptolemy only through an attachment relationship.
+
+A column names the domain bound to it, and ptolemy checks the values against it.
+A domain ptolemy refuses is not carried and its row says why: a coded date
+domain, a range with one end open, or a code that is not a value of the domain's
+type.
+
+A null attribute is written as a null. Arcade in ptolemy raises on a property
+the feature does not have, and ptolemy fills a missing one with its subtype's
+default.
 
 ### The extraction log
 
@@ -361,21 +487,53 @@ is required.
 
 ## Loading
 
-`verne load` creates, for each dataset: the dataset, its schema, one symbology
-rule from its drawing info, its domains, a branch called `main`, and its
-features. Then it creates the subtypes, which name domains by id, then the
-relationship classes, which need both datasets, and last the attachments. ptolemy
-creates no branch with a dataset, so the loader makes `main`.
+`verne load` sends nothing when `breaking_rows` in the sidecar is not empty. It
+prints every row and fails. Fix the rows in ArcGIS and extract again.
+
+A full load writes in this order:
+
+1. Per dataset: the dataset, its domains, its schema, one symbology rule from
+   its drawing info, its subtypes and a branch called `main`.
+2. The topology check, see below.
+3. The features of every dataset.
+4. The relationship classes, then the attachments.
+5. The attribute rules, then the topology rules that passed the check. A
+   calculation rule created earlier would recompute the values ArcGIS stored.
+
+The topology check sends the features of each dataset a topology rule names, and
+the rules, through ptolemy's `/api/v1/checks` routes, which write nothing. A rule
+that fails is not created. `verne load` prints it with the rows that break it and
+adds both to the log in `sidecar.json` as skipped, and the load continues. Two
+rules of one kind on one dataset go in separate checks, because ptolemy's answer
+names a rule only by its kind. A violation of anything but a topology rule fails
+the load before any feature is written. A rule on a dataset with no features is
+created without a check.
+
+An attribute rule that reads another dataset with `FeatureSetByName` works in
+ptolemy only when both datasets are in one project. Without `--project`, a load
+with such a rule fails before its first request and names each rule and the
+dataset it reads:
+
+```bash
+verne load ./water-extract --ptolemy http://localhost:3000 --project <project uuid>
+```
+
+`--project` attaches every dataset to that project, which makes each one private:
+only the project's members and users with a grant can read it. The token's user
+must be `editor` or `owner` of the project. ptolemy refuses a tool token on that
+route, so use a token with the `editor` or `admin` role. A delta does not take
+`--project`.
 
 Features are committed in batches of up to 500, and a batch is sent early when
 the next feature would take it past 1 MB, to stay inside axum's 2 MB default. The
-schema is set before the features, so ptolemy validates them against it.
+features sent to a check use the same batches.
 
 Z and M values are kept: the WKB uses the ISO encoding and PostGIS stores both.
 The dataset's `geometry_type` names only 2D shapes, and the report says so.
 
 On a delta, `verne load` finds each dataset by name and its `main` branch,
-commits the operations and applies the attachment edits. An add is an upload. A
+checks the whole delta, commits the operations and applies the attachment edits,
+see [Deltas](#deltas) for the check and the token it needs. An add is an upload. A
 replacement deletes the loaded copy and then uploads the new bytes, since
 ptolemy has no route that changes an attachment. The loader finds the loaded
 copy by name on the feature:
@@ -386,7 +544,8 @@ copy by name on the feature:
 
 There is no rollback. A load that fails part way leaves what it created, and the
 error names the route that refused it. A request stops after 10 minutes and is
-not sent again.
+not sent again. That includes the one request that runs a check. ptolemy's debug
+build ran an overlap check over 20,000 square polygons in 15 seconds.
 
 The loader creates the datasets itself, because ptolemy gives the creator an
 admin grant on a dataset and every write route checks the caller's role. A
@@ -424,11 +583,12 @@ the GeoPackage, and the log gives the reason.
 `VERNE_ARCGIS_URL` is set, and skips otherwise. CI sets none.
 
 `crates/verne-load/tests/live.rs` loads a sidecar into a real ptolemy when
-`VERNE_PTOLEMY_URL` and `VERNE_PTOLEMY_TOKEN` are set. With `VERNE_REQUIRE_LIVE`
+`VERNE_PTOLEMY_URL`, `VERNE_PTOLEMY_TOKEN` and `VERNE_PTOLEMY_DELTA_TOKEN`, a
+tool token as under [Deltas](#deltas), are set. With `VERNE_REQUIRE_LIVE`
 set, a missing ptolemy fails the tests instead of skipping them. The CI
 `live-load` job starts `postgis/postgis:16-3.4` and
 `ghcr.io/geolang/ptolemy:master`, waits on `/api/v1/readyz`, mints an HS256
-token with the `editor` role, and runs these tests with `VERNE_REQUIRE_LIVE`
+token with the `editor` role and a tool token, and runs these tests with `VERNE_REQUIRE_LIVE`
 set.
 
 `demo/migration-loop.sh` runs a full extract, load, delta and delta load against

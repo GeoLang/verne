@@ -18,3 +18,9 @@ verne-kml = { path = "../verne-kml" }
 verne-load = { path = "../verne-load" }
 verne-gdb = { path = "../verne-gdb" }
 clap = { version = "4", features = ["derive"] }
+uuid = "1"
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
+ptolemy-arcade = { git = "https://github.com/GeoLang/ptolemy.git", branch = "master" }

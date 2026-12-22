@@ -22,6 +22,8 @@ fn a_request_slower_than_30_seconds_is_answered() {
         relationships: Vec::new(),
         attachments: Vec::new(),
         log: ExtractionLog::new("verne-load test"),
+        topology_rules: Vec::new(),
+        breaking_rows: Vec::new(),
     };
     let directory = tempfile::tempdir().expect("tempdir");
     Loader::new(&ptolemy.url, "a-token")

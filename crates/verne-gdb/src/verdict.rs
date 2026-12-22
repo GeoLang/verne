@@ -5,9 +5,14 @@ use geoplumb::elements::{
     Cardinality, DomainFieldType, DomainKind, FieldDomain, MergePolicy, RangeBound,
     RelatedTableType, Relationship, SplitPolicy,
 };
-use verne_core::{Item, ItemKind, Losses, Target, Verdict};
+use verne_core::{
+    ClassRead, Item, ItemKind, JudgedAttributeRule, Losses, NewDomain, NewTopologyRule, Target,
+    TopologyRuleKind, Verdict, judge_attribute_rule, ptolemy_domain,
+};
 
-use crate::scan::{Scan, Table, TableRole};
+use crate::features::{OriginalRef, date_time_text, original_reference};
+use crate::scan::{Scan, ScannedTopology, Table, TableRole};
+use crate::topology::{Topology, TopologyRule};
 
 /// Where anything that belongs to the geodatabase rather than to one table is
 /// reported.
@@ -15,17 +20,6 @@ const ROOT: &str = "geodatabase root";
 
 fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
-}
-
-/// A verdict is faithful only when nothing was found to lose, so a new loss
-/// cannot be added without downgrading the verdict that reports it.
-fn verdict_for(target: Target, losses: Vec<String>) -> Verdict {
-    match losses.split_first() {
-        None => Verdict::faithful(target),
-        Some((first, rest)) => {
-            Verdict::approximated(target, Losses::one(first.clone()).and_all(rest.to_vec()))
-        }
-    }
 }
 
 pub fn items(scan: &Scan) -> Vec<Item> {
@@ -38,6 +32,17 @@ pub fn items(scan: &Scan) -> Vec<Item> {
     relationships(scan, &mut items);
     attachments(scan, &mut items);
     orphan_attachments(scan, &mut items);
+    items.extend(
+        scan.user_tables()
+            .flat_map(|table| attribute_rules(scan, table))
+            .map(|judged| judged.item),
+    );
+    items.extend(
+        scan.topologies
+            .iter()
+            .map(|scanned| topology_item(&scanned.topology)),
+    );
+    items.extend(topology_rules(scan).into_iter().map(|judged| judged.item));
     layer_metadata(scan, &mut items);
     catalog(scan, &mut items);
     system_tables(scan, &mut items);
@@ -138,23 +143,368 @@ pub fn subtype_item(table: &Table) -> Option<Item> {
         table.name.clone(),
         ItemKind::AttributeSchema,
         detail,
-        verdict_for(Target::Ptolemy, losses),
+        Verdict::with_losses(Target::Ptolemy, losses),
     ))
 }
 
+// ─── Attribute rules ────────────────────────────────────────────────
+
+pub fn attribute_rules(scan: &Scan, table: &Table) -> Vec<JudgedAttributeRule> {
+    table
+        .definition
+        .attribute_rules
+        .iter()
+        .map(|rule| {
+            judge_attribute_rule(&table.name, &rule.name, rule.typed(), |class| {
+                let read = scan
+                    .table_by_catalog_id(class)
+                    .or_else(|| scan.user_tables().find(|table| table.name == class))?;
+                Some(match read.name == table.name {
+                    true => ClassRead::OwnClass,
+                    false => ClassRead::OtherClass(read.name.clone()),
+                })
+            })
+        })
+        .collect()
+}
+
+// ─── Topologies ─────────────────────────────────────────────────────
+
+struct EsriTopologyRule {
+    constant: &'static str,
+    pro_name: &'static str,
+    ptolemy: Option<TopologyRuleKind>,
+}
+
+const fn unchecked(constant: &'static str, pro_name: &'static str) -> EsriTopologyRule {
+    EsriTopologyRule {
+        constant,
+        pro_name,
+        ptolemy: None,
+    }
+}
+
+const fn checked(
+    constant: &'static str,
+    pro_name: &'static str,
+    kind: TopologyRuleKind,
+) -> EsriTopologyRule {
+    EsriTopologyRule {
+        constant,
+        pro_name,
+        ptolemy: Some(kind),
+    }
+}
+
+const TOPOLOGY_RULES: &[EsriTopologyRule] = &[
+    checked(
+        "esriTRTAreaNoOverlap",
+        "Must Not Overlap",
+        TopologyRuleKind::PolygonsMustNotOverlap,
+    ),
+    checked(
+        "esriTRTAreaNoGaps",
+        "Must Not Have Gaps",
+        TopologyRuleKind::PolygonsMustNotHaveGaps,
+    ),
+    checked(
+        "esriTRTAreaCoveredByArea",
+        "Must Be Covered By",
+        TopologyRuleKind::MustBeCoveredByFeature,
+    ),
+    checked(
+        "esriTRTAreaCoveredByAreaClass",
+        "Must Be Covered By Feature Class Of",
+        TopologyRuleKind::MustBeCoveredByDataset,
+    ),
+    checked(
+        "esriTRTLineNoSelfIntersect",
+        "Must Not Self-Intersect",
+        TopologyRuleKind::LinesMustNotSelfIntersect,
+    ),
+    checked(
+        "esriTRTLineNoDangles",
+        "Must Not Have Dangles",
+        TopologyRuleKind::LinesMustNotHaveDangles,
+    ),
+    checked(
+        "esriTRTLineEndpointCoveredByPoint",
+        "Endpoint Must Be Covered By",
+        TopologyRuleKind::LineEndpointsMustBeCoveredBy,
+    ),
+    unchecked(
+        "esriTRTFeatureLargerThanClusterTolerance",
+        "Must Be Larger Than Cluster Tolerance",
+    ),
+    unchecked("esriTRTAreaAreaCoverEachOther", "Must Cover Each Other"),
+    unchecked(
+        "esriTRTAreaNoOverlapArea",
+        "Must Not Overlap With (Polygon)",
+    ),
+    unchecked(
+        "esriTRTAreaBoundaryCoveredByLine",
+        "Boundary Must Be Covered By",
+    ),
+    unchecked(
+        "esriTRTAreaBoundaryCoveredByAreaBoundary",
+        "Area Boundary Must Be Covered By Boundary Of",
+    ),
+    unchecked("esriTRTAreaContainPoint", "Contains Point"),
+    unchecked("esriTRTAreaContainOnePoint", "Contains One Point"),
+    unchecked(
+        "esriTRTLineCoveredByAreaBoundary",
+        "Must Be Covered By Boundary Of (Line)",
+    ),
+    unchecked("esriTRTLineInsideArea", "Must Be Inside"),
+    unchecked("esriTRTLineNoOverlap", "Must Not Overlap (Line)"),
+    unchecked("esriTRTLineNoIntersection", "Must Not Intersect"),
+    unchecked("esriTRTLineNoPseudos", "Must Not Have Pseudo Nodes"),
+    unchecked(
+        "esriTRTLineCoveredByLineClass",
+        "Must Be Covered By Feature Class Of (Line)",
+    ),
+    unchecked("esriTRTLineNoOverlapLine", "Must Not Overlap With (Line)"),
+    unchecked("esriTRTLineNoSelfOverlap", "Must Not Self-Overlap"),
+    unchecked(
+        "esriTRTLineNoIntersectOrInteriorTouch",
+        "Must Not Intersect Or Touch Interior",
+    ),
+    unchecked("esriTRTLineNoMultipart", "Must Be Single Part"),
+    unchecked("esriTRTLineNoIntersectLine", "Must Not Intersect With"),
+    unchecked(
+        "esriTRTLineNoIntersectOrInteriorTouchLine",
+        "Must Not Intersect Or Touch Interior With",
+    ),
+    unchecked(
+        "esriTRTPointCoveredByAreaBoundary",
+        "Must Be Covered By Boundary Of (Point)",
+    ),
+    unchecked(
+        "esriTRTPointProperlyInsideArea",
+        "Must Be Properly Inside Polygons",
+    ),
+    unchecked("esriTRTPointCoveredByLine", "Point Must Be Covered By Line"),
+    unchecked(
+        "esriTRTPointCoveredByLineEndpoint",
+        "Must Be Covered By Endpoint Of",
+    ),
+    unchecked("esriTRTPointDisjoint", "Must Be Disjoint"),
+    unchecked("esriTRTPointCoincidePoint", "Must Be Coincident With"),
+];
+
+pub struct JudgedTopologyRule {
+    pub item: Item,
+    pub carried: Option<NewTopologyRule>,
+}
+
+pub fn topology_item(topology: &Topology) -> Item {
+    Item::new(
+        topology.name.clone(),
+        ItemKind::DataModel,
+        format!(
+            "topology over {}, cluster tolerance {}, {} rule{}",
+            topology.feature_class_names.join(", "),
+            topology.cluster_tolerance.as_deref().unwrap_or("not stated"),
+            topology.rules.len(),
+            plural(topology.rules.len())
+        ),
+        Verdict::approximated(
+            Target::Ptolemy,
+            Losses::one(
+                "ptolemy has no topology above its rules, so the name that groups them is kept only in the extraction's sidecar and each rule is created on its own with the topology's cluster tolerance",
+            )
+            .and("the ranks that decide which class moves when vertices snap (Weight, XYRank, ZRank) have no field in ptolemy, which reports a violation and moves nothing")
+            .and("the errors, exceptions and dirty areas the topology recorded are not carried: ptolemy stores none and refuses a write that breaks a rule"),
+        ),
+    )
+}
+
+pub fn topology_rules(scan: &Scan) -> Vec<JudgedTopologyRule> {
+    scan.topologies
+        .iter()
+        .flat_map(|topology| {
+            topology
+                .topology
+                .rules
+                .iter()
+                .map(|rule| judge_topology_rule(scan, topology, rule))
+        })
+        .collect()
+}
+
+fn judge_topology_rule(
+    scan: &Scan,
+    scanned: &ScannedTopology,
+    rule: &TopologyRule,
+) -> JudgedTopologyRule {
+    let known = TOPOLOGY_RULES
+        .iter()
+        .find(|known| known.constant == rule.rule_type);
+    let class = |id: &Option<String>| -> String {
+        let id = id.as_deref().unwrap_or("not stated");
+        match scan.table_by_class_id(id) {
+            Ok(table) => table.name.clone(),
+            Err(_) => format!("class id {id}"),
+        }
+    };
+    let mut detail = format!(
+        "topology rule {} on {}",
+        known.map_or(rule.rule_type.as_str(), |known| known.pro_name),
+        class(&rule.origin_class_id)
+    );
+    if rule.destination_class_id != rule.origin_class_id {
+        detail.push_str(&format!(" with {}", class(&rule.destination_class_id)));
+    }
+    if let Some(id) = &rule.rule_id {
+        detail.push_str(&format!(", rule id {id}"));
+    }
+    let carried = carried_topology_rule(scan, scanned, rule, known);
+    JudgedTopologyRule {
+        item: Item::new(
+            scanned.topology.name.clone(),
+            ItemKind::DataModel,
+            detail,
+            match &carried {
+                Ok(_) => Verdict::with_losses(
+                    Target::Ptolemy,
+                    rule.name
+                        .iter()
+                        .map(|name| format!("the rule's name (\"{name}\") has no field in ptolemy"))
+                        .collect(),
+                ),
+                Err(reason) => Verdict::unsupported(reason),
+            },
+        ),
+        carried: carried.ok(),
+    }
+}
+
+fn carried_topology_rule(
+    scan: &Scan,
+    scanned: &ScannedTopology,
+    rule: &TopologyRule,
+    known: Option<&EsriTopologyRule>,
+) -> Result<NewTopologyRule, String> {
+    let kind = known.and_then(|known| known.ptolemy).ok_or_else(|| {
+        format!(
+            "{} has no check in ptolemy",
+            known.map_or(rule.rule_type.as_str(), |known| known.pro_name)
+        )
+    })?;
+    let class = |side: &str, id: &Option<String>| -> Result<&Table, String> {
+        let id = id
+            .as_deref()
+            .ok_or_else(|| format!("the rule names no {side} class"))?;
+        scan.table_by_class_id(id)
+    };
+    let subtype = |side: &str, all: &Option<String>, code: &Option<String>| match all.as_deref() {
+        Some("true") => Ok(None),
+        Some("false") => code
+            .as_deref()
+            .and_then(|code| code.parse::<i32>().ok())
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "the rule is limited to one {side} subtype and names no integer code for it"
+                )
+            }),
+        _ => Err(format!(
+            "the rule does not say whether it covers every {side} subtype"
+        )),
+    };
+    let origin = class("origin", &rule.origin_class_id)?;
+    let takes_covering_class = matches!(
+        kind,
+        TopologyRuleKind::MustBeCoveredByFeature
+            | TopologyRuleKind::MustBeCoveredByDataset
+            | TopologyRuleKind::LineEndpointsMustBeCoveredBy
+    );
+    let (covering_dataset, covering_subtype_code) = match takes_covering_class {
+        true => (
+            Some(
+                class("destination", &rule.destination_class_id)?
+                    .name
+                    .clone(),
+            ),
+            subtype(
+                "destination",
+                &rule.all_destination_subtypes,
+                &rule.destination_subtype,
+            )?,
+        ),
+        false => (None, None),
+    };
+    let subtype_code = subtype("origin", &rule.all_origin_subtypes, &rule.origin_subtype)?;
+    let tolerance = scanned
+        .topology
+        .cluster_tolerance
+        .as_deref()
+        .and_then(|text| text.parse::<f64>().ok())
+        .filter(|tolerance| tolerance.is_finite() && *tolerance >= 0.0)
+        .ok_or("the topology states no cluster tolerance verne can read, and ptolemy checks a rule within one")?;
+    let (tolerance_srid, tolerance_crs_wkt) = match original_reference(origin) {
+        Some(OriginalRef::Code(code)) => (Some(code), None),
+        Some(OriginalRef::Wkt(wkt)) => (None, Some(wkt)),
+        None => {
+            return Err(format!(
+                "{} names no spatial reference, so the unit of the cluster tolerance is not known",
+                origin.name
+            ));
+        }
+    };
+    clean_source(scanned, rule)?;
+    Ok(NewTopologyRule {
+        topology: scanned.topology.name.clone(),
+        rule: kind,
+        dataset: origin.name.clone(),
+        subtype_code,
+        covering_dataset,
+        covering_subtype_code,
+        tolerance,
+        tolerance_srid,
+        tolerance_crs_wkt,
+    })
+}
+
+fn clean_source(scanned: &ScannedTopology, rule: &TopologyRule) -> Result<(), String> {
+    let recorded = scanned.recorded_errors.as_ref().ok_or(
+        "the topology has no TopologyID, which names the classes holding its errors, so verne cannot tell whether the data breaks the rule",
+    )?;
+    let rule_id = rule
+        .rule_id
+        .as_deref()
+        .and_then(|id| id.parse::<i64>().ok())
+        .ok_or("the rule has no RuleID, so its recorded errors cannot be told apart")?;
+    if recorded.dirty_areas > 0 {
+        return Err(format!(
+            "the topology has {} dirty area{}, which are edits ArcGIS has not validated, so the rule's errors are not known; validate the topology in ArcGIS and extract again",
+            recorded.dirty_areas,
+            plural_u64(recorded.dirty_areas)
+        ));
+    }
+    match recorded.by_rule_id.get(&rule_id) {
+        None => Ok(()),
+        Some(found) => Err(format!(
+            "the topology has {} error{} and {} exception{} recorded against the rule, and ptolemy creates a rule only over data that keeps it",
+            found.errors,
+            plural_u64(found.errors),
+            found.exceptions,
+            plural_u64(found.exceptions)
+        )),
+    }
+}
+
 /// ptolemy's name for the field type a domain applies to, and what is lost
-/// where its three names do not reach.
+/// where its four names do not reach.
 pub fn domain_field_type(field_type: DomainFieldType) -> (&'static str, Option<String>) {
     match field_type {
         DomainFieldType::String => ("string", None),
         DomainFieldType::Int16 | DomainFieldType::Int32 => ("integer", None),
         DomainFieldType::Float32 | DomainFieldType::Float64 => ("float", None),
-        DomainFieldType::DateTime | DomainFieldType::Binary => (
+        DomainFieldType::DateTime => ("date", None),
+        DomainFieldType::Binary => (
             "string",
-            Some(format!(
-                "the domain constrains a {} field, and ptolemy's domains are documented as constraining a string, an integer or a float, so it was recorded as a string",
-                field_type.ogr_type()
-            )),
+            Some("the domain constrains a Binary field, and ptolemy's domains constrain a string, an integer, a float or a date, so it was recorded as a string".to_string()),
         ),
     }
 }
@@ -163,18 +513,19 @@ pub fn domain_field_type(field_type: DomainFieldType) -> (&'static str, Option<S
 /// calling it that drops.
 ///
 /// A different question from [`domain_field_type`] and a different set of
-/// names: a domain's column is documented as holding one of three, while a
-/// schema field is a six-variant enum ptolemy rejects an unknown name for. Both
+/// names: a domain constrains one of four types, while a
+/// schema field is a seven-variant enum ptolemy rejects an unknown name for. Both
 /// are here because both are statements about what the platform can say.
 pub fn schema_field_type(kind: &str) -> (&'static str, Option<String>) {
     match kind {
         "String" => ("string", None),
         "Integer" | "Integer(Int16)" | "Integer64" => ("integer", None),
         "Real" | "Real(Float32)" => ("float", None),
-        "Date" | "Time" | "DateTime" => (
+        "DateTime" => ("date", None),
+        "Date" | "Time" => (
             "string",
             Some(format!(
-                "a {kind} column, and ptolemy's schema field types are string, integer, float, boolean, array and object with nothing temporal among them, so it is declared a string and only the format of the text says it is a {kind}"
+                "a {kind} column, and ptolemy's date type holds a day and a time together, so it is declared a string and only the format of the text says it is a {kind}"
             )),
         ),
         "Binary" => (
@@ -186,7 +537,7 @@ pub fn schema_field_type(kind: &str) -> (&'static str, Option<String>) {
         other => (
             "string",
             Some(format!(
-                "a {other} column, which is none of ptolemy's six schema field types, so it is declared a string"
+                "a {other} column, which is none of ptolemy's seven schema field types, so it is declared a string"
             )),
         ),
     }
@@ -230,7 +581,7 @@ pub fn attachment_item(scan: &Scan, relationship: &Relationship) -> Item {
         relationship.right_table_name.clone(),
         ItemKind::EmbeddedResource,
         detail,
-        verdict_for(Target::Ptolemy, attachment_losses(table)),
+        Verdict::with_losses(Target::Ptolemy, attachment_losses(table)),
     )
 }
 
@@ -380,7 +731,7 @@ pub fn table_item(table: &Table) -> Item {
         table.name.clone(),
         ItemKind::FeatureCollection,
         detail(table),
-        verdict_for(Target::Ptolemy, table_losses(table)),
+        Verdict::with_losses(Target::Ptolemy, table_losses(table)),
     )
 }
 
@@ -446,7 +797,7 @@ fn table_losses(table: &Table) -> Vec<String> {
         .collect();
     if !retyped.is_empty() {
         losses.push(format!(
-            "the schema cannot name the type of {} exactly: ptolemy's field types are string, integer, float, boolean, array and object, so {} declared as the nearest of those",
+            "the schema cannot name the type of {} exactly: ptolemy's field types are string, integer, float, boolean, array, object and date, so {} declared as the nearest of those",
             retyped.join(", "),
             if retyped.len() == 1 { "it is" } else { "they are" }
         ));
@@ -520,6 +871,56 @@ fn domains(scan: &Scan, items: &mut Vec<Item>) {
     items.extend(scan.domains.iter().map(|domain| domain_item(scan, domain)));
 }
 
+pub fn carried_domain(domain: &FieldDomain) -> Result<NewDomain, String> {
+    let (field_type, _) = domain_field_type(domain.field_type);
+    let carried = match &domain.kind {
+        DomainKind::Coded(values) => NewDomain::coded(
+            domain.name.clone(),
+            field_type,
+            values
+                .iter()
+                .map(|value| (typed_code(field_type, &value.code), value.label.clone())),
+        ),
+        DomainKind::Range { minimum, maximum } if field_type == "date" => NewDomain::date_range(
+            domain.name.clone(),
+            date_bound(minimum),
+            date_bound(maximum),
+        ),
+        DomainKind::Range { minimum, maximum } => NewDomain::range(
+            domain.name.clone(),
+            field_type,
+            numeric_bound(minimum),
+            numeric_bound(maximum),
+        ),
+    };
+    ptolemy_domain(&carried)?;
+    Ok(carried)
+}
+
+fn typed_code(field_type: &str, code: &str) -> serde_json::Value {
+    let number = match field_type {
+        "integer" => code.parse::<i64>().ok().map(serde_json::Value::from),
+        "float" => code.parse::<f64>().ok().map(serde_json::Value::from),
+        _ => None,
+    };
+    number.unwrap_or_else(|| serde_json::Value::from(code))
+}
+
+fn numeric_bound(bound: &RangeBound) -> Option<f64> {
+    match bound {
+        RangeBound::Integer(value) => Some(f64::from(*value)),
+        RangeBound::Real(value) => Some(*value),
+        RangeBound::DateTime(_) => None,
+    }
+}
+
+fn date_bound(bound: &RangeBound) -> Option<String> {
+    match bound {
+        RangeBound::DateTime(value) => Some(date_time_text(&value.to_string())),
+        RangeBound::Integer(_) | RangeBound::Real(_) => None,
+    }
+}
+
 /// The row for one domain. The scan is needed as well as the domain: which
 /// fields are bound to it is part of both the detail and the loss.
 pub fn domain_item(scan: &Scan, domain: &FieldDomain) -> Item {
@@ -528,7 +929,13 @@ pub fn domain_item(scan: &Scan, domain: &FieldDomain) -> Item {
         ROOT,
         ItemKind::AttributeSchema,
         domain_detail(domain, &users),
-        verdict_for(Target::Ptolemy, domain_losses(domain, &users)),
+        match carried_domain(domain) {
+            Ok(carried) => Verdict::with_losses(
+                Target::Ptolemy,
+                domain_losses(domain, &unbound_users(scan, &carried)),
+            ),
+            Err(reason) => Verdict::unsupported(format!("ptolemy refuses the domain: {reason}")),
+        },
     )
 }
 
@@ -575,13 +982,29 @@ fn bound_text(bound: &RangeBound) -> String {
     }
 }
 
-fn domain_losses(domain: &FieldDomain, users: &[String]) -> Vec<String> {
+fn unbound_users(scan: &Scan, domain: &NewDomain) -> Vec<String> {
+    scan.user_tables()
+        .flat_map(|table| {
+            table
+                .fields
+                .iter()
+                .filter(|field| {
+                    field.domain.as_deref() == Some(&domain.name)
+                        && schema_field_type(&field.kind).0 != domain.field_type
+                })
+                .map(|field| format!("{}.{} ({})", table.name, field.name, field.kind))
+        })
+        .collect()
+}
+
+fn domain_losses(domain: &FieldDomain, unbound: &[String]) -> Vec<String> {
     let mut losses = Vec::new();
-    if !users.is_empty() {
+    if !unbound.is_empty() {
         losses.push(format!(
-            "{} {} bound to this domain, and ptolemy binds a domain to a field only through a subtype's domain_assignments, so a binding outside a subtype has nowhere to go but the free-form JSON in dataset_schemas, which nothing reads",
-            users.join(" and "),
-            if users.len() == 1 { "is" } else { "are" }
+            "{} {} bound to this domain and {} declared another type in ptolemy, which binds a domain only to a field of its type, so the values there are not checked against it",
+            unbound.join(" and "),
+            if unbound.len() == 1 { "is" } else { "are" },
+            if unbound.len() == 1 { "is" } else { "are" }
         ));
     }
     if !domain.description.is_empty() {
@@ -631,7 +1054,7 @@ pub fn relationship_item(relationship: &Relationship) -> Item {
         ROOT,
         ItemKind::Relationship,
         relationship_detail(relationship),
-        verdict_for(Target::Ptolemy, relationship_losses(relationship)),
+        Verdict::with_losses(Target::Ptolemy, relationship_losses(relationship)),
     )
 }
 
@@ -723,10 +1146,11 @@ fn system_tables(scan: &Scan, items: &mut Vec<Item>) {
 #[cfg(test)]
 mod tests {
     use geoplumb::elements::{
-        CodedValue, DomainFieldType, DomainKind, FieldDomain, MergePolicy, SplitPolicy,
+        CodedValue, DomainFieldType, DomainKind, FieldDomain, MergePolicy, RangeBound,
+        RangeDateTime, SplitPolicy,
     };
 
-    use super::domain_detail;
+    use super::{carried_domain, domain_detail};
 
     fn domain(kind: DomainKind) -> FieldDomain {
         FieldDomain {
@@ -760,6 +1184,54 @@ mod tests {
         assert!(
             detail.contains("coded: 53700=Area of Complex Channels"),
             "{detail}"
+        );
+    }
+
+    #[test]
+    fn a_code_of_an_integer_domain_is_a_json_number() {
+        let coded = |code: &str| {
+            carried_domain(&domain(DomainKind::Coded(vec![CodedValue {
+                code: code.to_string(),
+                label: "Channel".to_string(),
+            }])))
+        };
+        let carried = coded("53700").expect("ptolemy takes it");
+        assert_eq!(
+            carried.coded_values,
+            Some(serde_json::json!([{ "code": 53700, "name": "Channel" }]))
+        );
+        assert!(coded("53700.5").expect_err("refused").contains("53700.5"));
+    }
+
+    #[test]
+    fn a_date_range_domain_carries_both_dates() {
+        let bound = |year| {
+            RangeBound::DateTime(RangeDateTime {
+                year,
+                month: 1,
+                day: 2,
+                hour: 3,
+                minute: 4,
+                second: 5.0,
+                time_zone: 0,
+            })
+        };
+        let carried = carried_domain(&FieldDomain {
+            field_type: DomainFieldType::DateTime,
+            ..domain(DomainKind::Range {
+                minimum: bound(1990),
+                maximum: bound(2030),
+            })
+        })
+        .expect("ptolemy takes it");
+        assert_eq!(carried.field_type, "date");
+        assert_eq!(
+            carried.range_min_date.as_deref(),
+            Some("1990-01-02T03:04:05Z")
+        );
+        assert_eq!(
+            carried.range_max_date.as_deref(),
+            Some("2030-01-02T03:04:05Z")
         );
     }
 }

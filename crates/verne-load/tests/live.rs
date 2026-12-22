@@ -14,6 +14,7 @@
 //! ```bash
 //! export VERNE_PTOLEMY_URL=http://localhost:3000
 //! export VERNE_PTOLEMY_TOKEN=<a bearer token with the editor or admin role>
+//! export VERNE_PTOLEMY_DELTA_TOKEN=<a tool token of the same subject, see "Deltas" in docs/reference.md>
 //! cargo test -p verne-load -- --nocapture
 //! ```
 
@@ -22,10 +23,11 @@ use std::path::Path;
 
 use verne_core::SourceDescription;
 use verne_core::sidecar::{
-    AttachmentOp, DatasetPlan, ExtractionLog, NewAttachment, NewDataset, NewDomain, NewFeature,
-    NewField, NewRelationship, NewSchema, NewSubtype, Sidecar,
+    AttachmentOp, AttributeRuleType, DatasetPlan, ExtractionLog, FeatureOp, NewAttachment,
+    NewAttributeRule, NewDataset, NewDomain, NewFeature, NewField, NewRelationship, NewSchema,
+    NewSubtype, NewTopologyRule, Sidecar, TopologyRuleKind, UpdateFeature,
 };
-use verne_load::Loader;
+use verne_load::{LoadError, Loader};
 
 /// POINT (1 2) as hex WKB, which is what an extraction writes.
 const POINT: &str = "0101000000000000000000f03f0000000000000040";
@@ -166,6 +168,9 @@ fn a_sidecar(suffix: &str, well_feature: &str) -> Sidecar {
                     srid: 4326,
                     geometry_type: "point".into(),
                     created_by: "verne-load test".into(),
+                    native_srid: None,
+                    native_crs_wkt: None,
+                    source_catalog_id: None,
                 },
                 schema: NewSchema {
                     fields: vec![
@@ -174,12 +179,14 @@ fn a_sidecar(suffix: &str, well_feature: &str) -> Sidecar {
                             field_type: "string".into(),
                             required: false,
                             alias: Some("Well name".into()),
+                            domain: None,
                         },
                         NewField {
                             name: "depth".into(),
                             field_type: "integer".into(),
                             required: false,
                             alias: None,
+                            domain: None,
                         },
                     ],
                 },
@@ -209,6 +216,7 @@ fn a_sidecar(suffix: &str, well_feature: &str) -> Sidecar {
                         domain_assignments: BTreeMap::new(),
                     },
                 ],
+                attribute_rules: Vec::new(),
             },
             DatasetPlan {
                 source_table: "inspections".into(),
@@ -221,11 +229,15 @@ fn a_sidecar(suffix: &str, well_feature: &str) -> Sidecar {
                     srid: 4326,
                     geometry_type: "geometry".into(),
                     created_by: "verne-load test".into(),
+                    native_srid: None,
+                    native_crs_wkt: None,
+                    source_catalog_id: None,
                 },
                 // no fields, so no schema is sent for it
                 schema: NewSchema { fields: Vec::new() },
                 domains: Vec::new(),
                 subtypes: Vec::new(),
+                attribute_rules: Vec::new(),
             },
         ],
         relationships: vec![NewRelationship {
@@ -249,12 +261,15 @@ fn a_sidecar(suffix: &str, well_feature: &str) -> Sidecar {
             global_id: None,
         })],
         log: ExtractionLog::new("verne-load test"),
+        topology_rules: Vec::new(),
+        breaking_rows: Vec::new(),
     }
 }
 
 struct Live {
     url: String,
     token: String,
+    delta_token: String,
 }
 
 /// Set where the live load has to run rather than may run, which is CI.
@@ -264,6 +279,7 @@ const REQUIRE_LIVE: &str = "VERNE_REQUIRE_LIVE";
 fn live() -> Option<Live> {
     let url = std::env::var("VERNE_PTOLEMY_URL").unwrap_or_default();
     let token = std::env::var("VERNE_PTOLEMY_TOKEN").unwrap_or_default();
+    let delta_token = std::env::var("VERNE_PTOLEMY_DELTA_TOKEN").unwrap_or_default();
     if url.is_empty() {
         no_live_ptolemy("VERNE_PTOLEMY_URL is not set");
         return None;
@@ -275,15 +291,25 @@ fn live() -> Option<Live> {
         );
         return None;
     }
-    Some(Live { url, token })
+    if delta_token.is_empty() {
+        no_live_ptolemy("VERNE_PTOLEMY_DELTA_TOKEN is not set");
+        return None;
+    }
+    Some(Live {
+        url,
+        token,
+        delta_token,
+    })
 }
 
 /// Says what is missing, and fails outright where the load was required: a
 /// skipped live test reports as a pass, so nothing but a failure tells CI that
 /// it stood ptolemy up wrongly.
 fn no_live_ptolemy(reason: &str) {
-    let wanted = "set VERNE_PTOLEMY_URL to a running ptolemy (for instance http://localhost:3000) \
-                  and VERNE_PTOLEMY_TOKEN to a bearer token that may write";
+    let wanted = "set VERNE_PTOLEMY_URL to a running ptolemy (for instance http://localhost:3000), \
+                  VERNE_PTOLEMY_TOKEN to a bearer token that may write and \
+                  VERNE_PTOLEMY_DELTA_TOKEN to a tool token of the same subject with the scopes \
+                  ptolemy:read, ptolemy:write and ptolemy:arcgis-delta";
     let required = std::env::var(REQUIRE_LIVE).is_ok_and(|value| !value.is_empty());
     assert!(
         !required,
@@ -530,4 +556,389 @@ fn a_load_without_a_token_is_refused_by_ptolemy() {
     };
     assert_eq!(route, "/api/v1/datasets");
     assert!(status == 401 || status == 403, "got {status}");
+}
+
+// ─── Rules ───────────────────────────────────────────────────────────
+
+fn wkb_hex(geometry_type: u32, points: &[(f64, f64)]) -> String {
+    let mut bytes = vec![1];
+    bytes.extend(geometry_type.to_le_bytes());
+    if geometry_type == 2 {
+        bytes.extend((points.len() as u32).to_le_bytes());
+    }
+    for (x, y) in points {
+        bytes.extend(x.to_le_bytes());
+        bytes.extend(y.to_le_bytes());
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn hydrant(at: (f64, f64)) -> FeatureOp {
+    FeatureOp::Insert(NewFeature {
+        feature_id: uuid::Uuid::now_v7().to_string(),
+        geometry_wkb_hex: wkb_hex(1, &[at]),
+        properties: serde_json::Map::new(),
+        native_geometry_wkb_hex: None,
+        native_srid: None,
+        native_crs_wkt: None,
+    })
+}
+
+fn pipe_properties(object_id: i64, diameter: i64) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([
+        ("objectid".into(), object_id.into()),
+        ("diameter".into(), diameter.into()),
+        ("label".into(), "from ArcGIS".into()),
+    ])
+}
+
+fn pipe(feature_id: &str, points: &[(f64, f64)], object_id: i64) -> FeatureOp {
+    FeatureOp::Insert(NewFeature {
+        feature_id: feature_id.into(),
+        geometry_wkb_hex: wkb_hex(2, points),
+        properties: pipe_properties(object_id, 100),
+        native_geometry_wkb_hex: None,
+        native_srid: None,
+        native_crs_wkt: None,
+    })
+}
+
+struct WaterNetwork {
+    directory: tempfile::TempDir,
+    sidecar: Sidecar,
+    pipes: String,
+    hydrants: String,
+    first_pipe: String,
+}
+
+impl WaterNetwork {
+    fn new() -> WaterNetwork {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let suffix = suffix();
+        let pipes = format!("verne_pipes_{suffix}");
+        let hydrants = format!("verne_hydrants_{suffix}");
+        let first_pipe = uuid::Uuid::now_v7().to_string();
+        let plan = |name: &str, geometry_type: &str| DatasetPlan {
+            source_table: name.into(),
+            layer: None,
+            features: Some(format!("{name}.ndjson")),
+            object_id_field: Some("objectid".into()),
+            drawing_info: None,
+            dataset: NewDataset {
+                name: name.into(),
+                srid: 4326,
+                geometry_type: geometry_type.into(),
+                created_by: "verne-load test".into(),
+                native_srid: None,
+                native_crs_wkt: None,
+                source_catalog_id: Some(uuid::Uuid::now_v7().to_string()),
+            },
+            schema: NewSchema { fields: Vec::new() },
+            domains: Vec::new(),
+            subtypes: Vec::new(),
+            attribute_rules: Vec::new(),
+        };
+        let network = WaterNetwork {
+            sidecar: Sidecar {
+                source: SourceDescription::new("Esri file geodatabase", "the live rules test"),
+                incremental: false,
+                geopackage: None,
+                datasets: vec![plan(&pipes, "linestring"), plan(&hydrants, "point")],
+                relationships: Vec::new(),
+                attachments: Vec::new(),
+                topology_rules: Vec::new(),
+                breaking_rows: Vec::new(),
+                log: ExtractionLog::new("verne-load test"),
+            },
+            directory,
+            pipes,
+            hydrants,
+            first_pipe,
+        };
+        network.write(
+            &network.pipes,
+            &[
+                pipe(&network.first_pipe, &[(0.0, 0.0), (1.0, 0.0)], 1),
+                pipe(
+                    &uuid::Uuid::now_v7().to_string(),
+                    &[(1.0, 0.0), (1.0, 1.0)],
+                    2,
+                ),
+            ],
+        );
+        network.write(
+            &network.hydrants,
+            &[
+                hydrant((0.0, 0.0)),
+                hydrant((1.0, 0.0)),
+                hydrant((1.0, 1.0)),
+            ],
+        );
+        network
+    }
+
+    fn write(&self, dataset: &str, operations: &[FeatureOp]) {
+        let lines: Vec<String> = operations
+            .iter()
+            .map(|operation| serde_json::to_string(operation).expect("an operation serialises"))
+            .collect();
+        std::fs::write(
+            self.directory.path().join(format!("{dataset}.ndjson")),
+            lines.join("\n"),
+        )
+        .expect("the feature file");
+    }
+
+    fn topology_rule(&self, rule: TopologyRuleKind, covering: Option<&str>) -> NewTopologyRule {
+        NewTopologyRule {
+            topology: "Water_Topology".into(),
+            rule,
+            dataset: self.pipes.clone(),
+            subtype_code: None,
+            covering_dataset: covering.map(str::to_string),
+            covering_subtype_code: None,
+            tolerance: 0.000001,
+            tolerance_srid: Some(4326),
+            tolerance_crs_wkt: None,
+        }
+    }
+
+    fn load(&self, live: &Live, token: &str) -> Result<verne_load::Loaded, LoadError> {
+        Loader::new(&live.url, token)
+            .expect("the URL is one ptolemy could be at")
+            .load(&self.sidecar, self.directory.path())
+    }
+}
+
+fn attribute_rule(
+    name: &str,
+    rule_type: AttributeRuleType,
+    field_name: Option<&str>,
+    expression: &str,
+) -> NewAttributeRule {
+    NewAttributeRule {
+        name: name.into(),
+        rule_type,
+        trigger_event: "insert,update".into(),
+        field_name: field_name.map(str::to_string),
+        expression: expression.into(),
+        error_message: Some(format!("{name} failed")),
+        enabled: true,
+        execution_order: 1,
+        subtype_codes: None,
+        triggering_fields: None,
+        is_editable: true,
+        error_number: Some(1001),
+        severity: None,
+        description: None,
+        batch: false,
+    }
+}
+
+fn get(live: &Live, route: &str) -> serde_json::Value {
+    reqwest::blocking::Client::new()
+        .get(format!("{}/api/v1/{route}", live.url))
+        .bearer_auth(&live.token)
+        .send()
+        .expect("an answer")
+        .json()
+        .expect("json")
+}
+
+fn pipes_by_object_id(live: &Live, branch: &str) -> BTreeMap<i64, serde_json::Value> {
+    get(live, &format!("branches/{branch}/features"))["features"]
+        .as_array()
+        .expect("features")
+        .iter()
+        .map(|feature| {
+            let object_id = feature["properties"]["objectid"].as_i64().expect("an id");
+            (object_id, feature["properties"].clone())
+        })
+        .collect()
+}
+
+#[test]
+fn rules_load_and_then_hold_for_deltas_in_a_live_ptolemy() {
+    let Some(live) = live() else {
+        return;
+    };
+    let mut network = WaterNetwork::new();
+    network.sidecar.topology_rules = vec![
+        network.topology_rule(TopologyRuleKind::LinesMustNotHaveDangles, None),
+        network.topology_rule(TopologyRuleKind::LinesMustNotSelfIntersect, None),
+        network.topology_rule(
+            TopologyRuleKind::LineEndpointsMustBeCoveredBy,
+            Some(&network.hydrants),
+        ),
+    ];
+    network.sidecar.datasets[0].attribute_rules = vec![
+        attribute_rule(
+            "label",
+            AttributeRuleType::Calculation,
+            Some("label"),
+            "\"recalculated\"",
+        ),
+        attribute_rule(
+            "positive diameter",
+            AttributeRuleType::Constraint,
+            None,
+            "$feature.diameter > 0",
+        ),
+    ];
+
+    let loaded = network.load(&live, &live.token).expect("the sidecar loads");
+
+    let [dropped] = loaded.dropped_topology_rules.as_slice() else {
+        panic!("{:#?}", loaded.dropped_topology_rules);
+    };
+    assert_eq!(dropped.rule.rule, TopologyRuleKind::LinesMustNotHaveDangles);
+    let mut dangling: Vec<Option<i64>> = dropped.rows.iter().map(|row| row.object_id).collect();
+    dangling.sort();
+    assert_eq!(dangling, [Some(1), Some(2)], "{:#?}", dropped.rows);
+    let pipes = &loaded.datasets[&network.pipes];
+    let branch = &loaded.branches[&network.pipes];
+    let stored = get(&live, &format!("datasets/{pipes}/topology-rules"));
+    let mut kinds: Vec<&str> = stored
+        .as_array()
+        .expect("the rules")
+        .iter()
+        .map(|rule| rule["rule"].as_str().expect("a kind"))
+        .collect();
+    kinds.sort();
+    assert_eq!(
+        kinds,
+        [
+            "line_endpoints_must_be_covered_by",
+            "lines_must_not_self_intersect"
+        ]
+    );
+    let stored = get(&live, &format!("datasets/{pipes}/attribute-rules"));
+    assert_eq!(stored.as_array().map(Vec::len), Some(2), "{stored}");
+    assert_eq!(
+        pipes_by_object_id(&live, branch)[&1]["label"],
+        "from ArcGIS"
+    );
+
+    network.sidecar.incremental = true;
+    network.write(&network.hydrants, &[]);
+    network.write(
+        &network.pipes,
+        &[FeatureOp::Update(UpdateFeature {
+            feature_id: network.first_pipe.clone(),
+            geometry_wkb_hex: Some(wkb_hex(2, &[(0.0, 0.0), (5.0, 5.0)])),
+            properties: Some(pipe_properties(1, -4)),
+            native_geometry_wkb_hex: None,
+            native_srid: None,
+            native_crs_wkt: None,
+        })],
+    );
+    let refused = network
+        .load(&live, &live.delta_token)
+        .expect_err("the update breaks two rules");
+    let LoadError::CheckRefused(rows) = refused else {
+        panic!("{refused}");
+    };
+    let mut broken: Vec<(&str, Option<i64>)> = rows
+        .iter()
+        .map(|row| (row.rule.as_str(), row.object_id))
+        .collect();
+    broken.sort();
+    assert_eq!(
+        broken,
+        [
+            ("line_endpoints_must_be_covered_by", Some(1)),
+            ("positive diameter", Some(1))
+        ],
+        "{rows:#?}"
+    );
+    assert_eq!(pipes_by_object_id(&live, branch)[&1]["diameter"], 100);
+
+    network.write(&network.hydrants, &[hydrant((2.0, 0.0))]);
+    network.write(
+        &network.pipes,
+        &[pipe(
+            &uuid::Uuid::now_v7().to_string(),
+            &[(1.0, 0.0), (2.0, 0.0)],
+            3,
+        )],
+    );
+    let unscoped = network
+        .load(&live, &live.token)
+        .expect_err("an editor token has no scopes")
+        .to_string();
+    assert!(unscoped.contains("ptolemy:arcgis-delta"), "{unscoped}");
+    network
+        .load(&live, &live.delta_token)
+        .expect("the new pipe ends on the new hydrant");
+    let held = pipes_by_object_id(&live, branch);
+    assert_eq!(held.len(), 3);
+    assert_eq!(held[&3]["label"], "from ArcGIS");
+}
+
+fn created_id(live: &Live, route: &str, body: serde_json::Value) -> String {
+    let created: serde_json::Value = reqwest::blocking::Client::new()
+        .post(format!("{}/api/v1/{route}", live.url))
+        .bearer_auth(&live.token)
+        .json(&body)
+        .send()
+        .expect("an answer")
+        .json()
+        .expect("json");
+    created["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{route} answered {created}"))
+        .to_string()
+}
+
+#[test]
+fn a_rule_reading_another_dataset_loads_into_a_project_of_a_live_ptolemy() {
+    let Some(live) = live() else {
+        return;
+    };
+    let mut network = WaterNetwork::new();
+    let hydrants_id = network.sidecar.datasets[1]
+        .dataset
+        .source_catalog_id
+        .clone()
+        .expect("a catalogue id");
+    network.sidecar.datasets[0].attribute_rules = vec![attribute_rule(
+        "three hydrants",
+        AttributeRuleType::Constraint,
+        None,
+        &format!(
+            "Count(FeatureSetByName($datastore, \"{{{}}}\")) == 3",
+            hydrants_id.to_uppercase()
+        ),
+    )];
+
+    let refused = network
+        .load(&live, &live.token)
+        .expect_err("the datasets share no project");
+    assert!(
+        matches!(refused, LoadError::RulesNeedProject(_)),
+        "{refused}"
+    );
+
+    let workspace = created_id(
+        &live,
+        "workspaces",
+        serde_json::json!({ "name": "verne live test" }),
+    );
+    let project = created_id(
+        &live,
+        &format!("workspaces/{workspace}/projects"),
+        serde_json::json!({ "name": "water" }),
+    );
+    let loaded = Loader::new(&live.url, &live.token)
+        .expect("the URL is one ptolemy could be at")
+        .into_project(project.parse().expect("a uuid"))
+        .load(&network.sidecar, network.directory.path())
+        .expect("ptolemy evaluates the rule over the stored pipes");
+
+    assert_eq!(loaded.attribute_rules.len(), 1);
+    for id in loaded.datasets.values() {
+        let dataset = get(&live, &format!("datasets/{id}"));
+        assert_eq!(dataset["project_id"], *project, "{dataset}");
+        assert_eq!(dataset["visibility"], "private", "{dataset}");
+    }
 }

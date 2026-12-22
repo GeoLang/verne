@@ -81,17 +81,6 @@ fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
 }
 
-/// A verdict is faithful only when nothing was found to lose, so a new loss
-/// cannot be added without downgrading the verdict that reports it.
-fn verdict_for(target: Target, losses: Vec<String>) -> Verdict {
-    match losses.split_first() {
-        None => Verdict::faithful(target),
-        Some((first, rest)) => {
-            Verdict::approximated(target, Losses::one(first.clone()).and_all(rest.to_vec()))
-        }
-    }
-}
-
 pub fn items(scan: &Scan, archive: &[ArchiveEntry]) -> Vec<Item> {
     let root = scan.root_path();
     let mut items = Vec::new();
@@ -217,7 +206,7 @@ fn features(scan: &Scan, items: &mut Vec<Item>) {
             scan.path(index),
             ItemKind::FeatureCollection,
             detail,
-            verdict_for(Target::Ptolemy, losses),
+            Verdict::with_losses(Target::Ptolemy, losses),
         ));
     }
 }
@@ -235,7 +224,7 @@ fn tracks(scan: &Scan, items: &mut Vec<Item>) {
             location,
             ItemKind::FeatureCollection,
             track_detail(track),
-            verdict_for(Target::Ptolemy, track_losses(track)),
+            Verdict::with_losses(Target::Ptolemy, track_losses(track)),
         ));
     }
 }
@@ -340,7 +329,7 @@ fn schemas(scan: &Scan, items: &mut Vec<Item>) {
             scan.root_path(),
             ItemKind::AttributeSchema,
             detail,
-            verdict_for(Target::Ptolemy, losses),
+            Verdict::with_losses(Target::Ptolemy, losses),
         ));
     }
 }
@@ -457,7 +446,7 @@ fn style_verdict(style: &Style, cartographic: &[&str]) -> Verdict {
         !losses.is_empty() || cartographic.iter().all(|part| CARRIED_PARTS.contains(part)),
         "a style with an unlisted part must produce a loss"
     );
-    verdict_for(Target::Jung, losses)
+    Verdict::with_losses(Target::Jung, losses)
 }
 
 fn temporal(scan: &Scan, root: &str, items: &mut Vec<Item>) {
@@ -482,7 +471,7 @@ fn temporal(scan: &Scan, root: &str, items: &mut Vec<Item>) {
         root,
         ItemKind::Temporal,
         detail,
-        verdict_for(Target::Ptolemy, losses),
+        Verdict::with_losses(Target::Ptolemy, losses),
     ));
 }
 

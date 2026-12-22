@@ -164,17 +164,12 @@ fn a_field_alias_is_kept_and_never_shown() {
 }
 
 #[test]
-fn a_date_column_is_named_among_the_retyped_ones() {
+fn a_date_column_has_a_type_in_ptolemy() {
     let items = inventory();
     let wells = only_matching(&items, ItemKind::FeatureCollection, "Point");
     let shortfall = wells.verdict.shortfall();
-    assert!(
-        shortfall.contains("drilled (esriFieldTypeDate)"),
-        "{shortfall}"
-    );
-    assert!(shortfall.contains("nearest"), "{shortfall}");
-    // the integer and float columns fit ptolemy exactly, so they are not in it
-    assert!(!shortfall.contains("depth ("), "{shortfall}");
+    assert!(!shortfall.contains("drilled ("), "{shortfall}");
+    assert!(!shortfall.contains("nearest"), "{shortfall}");
 }
 
 #[test]
@@ -189,7 +184,7 @@ fn the_reprojection_out_of_web_mercator_is_named_on_the_layer() {
 }
 
 #[test]
-fn a_coded_domain_lists_its_values_and_says_where_the_binding_goes() {
+fn a_coded_domain_lists_its_values_and_loses_nothing() {
     let items = inventory();
     let coded = only_matching(&items, ItemKind::AttributeSchema, "StatusCodes\", coded");
     assert!(coded.detail.contains("1=Active"), "{}", coded.detail);
@@ -199,10 +194,7 @@ fn a_coded_domain_lists_its_values_and_says_where_the_binding_goes() {
         "{}",
         coded.detail
     );
-    assert_eq!(coded.verdict.outcome(), Outcome::Approximated);
-    let shortfall = coded.verdict.shortfall();
-    assert!(shortfall.contains("domain_assignments"), "{shortfall}");
-    assert!(shortfall.contains("Wells.status is bound"), "{shortfall}");
+    assert_eq!(coded.verdict.outcome(), Outcome::Faithful);
 }
 
 #[test]
@@ -214,14 +206,13 @@ fn a_range_domain_carries_both_bounds() {
         "{}",
         range.detail
     );
-    // used by the field and by the subtype assignment, and only the field's own
-    // binding is a loss
+    // used by the field and by the subtype assignment
     assert!(
         range.detail.contains("under subtype Active"),
         "{}",
         range.detail
     );
-    assert_eq!(range.verdict.outcome(), Outcome::Approximated);
+    assert_eq!(range.verdict.outcome(), Outcome::Faithful);
 }
 
 #[test]

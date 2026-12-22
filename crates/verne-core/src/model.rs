@@ -144,6 +144,16 @@ impl Verdict {
         Verdict::Approximated { target, losses }
     }
 
+    /// Faithful only when nothing was found to lose, so a new loss cannot be
+    /// added without downgrading the verdict that reports it.
+    pub fn with_losses(target: Target, losses: Vec<String>) -> Self {
+        let mut losses = losses.into_iter();
+        match losses.next() {
+            None => Verdict::faithful(target),
+            Some(first) => Verdict::approximated(target, Losses::one(first).and_all(losses)),
+        }
+    }
+
     pub fn unsupported(reason: impl Into<String>) -> Self {
         Verdict::Unsupported {
             reason: reason.into(),

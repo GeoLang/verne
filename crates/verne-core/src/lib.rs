@@ -4,18 +4,22 @@
 //! on `verne-core` and implements [`Source`], in this workspace or out of it.
 //! There is no registry and no dynamic loading.
 
+mod attribute_rule;
 pub mod model;
 pub mod report;
+mod row_check;
 pub mod sidecar;
 
+pub use attribute_rule::{ClassRead, EsriAttributeRule, JudgedAttributeRule, judge_attribute_rule};
 pub use model::{Item, ItemKind, Losses, Outcome, SourceDescription, Target, Verdict};
 pub use report::{Counts, Report};
+pub use row_check::{RowCheck, RowCheckError, UncheckedRule, check_rows, ptolemy_domain};
 pub use sidecar::{
-    ATTACHMENTS_DIR, Action, AttachmentOp, DatasetPlan, DeleteAttachment, DeleteFeature,
-    ExtractionLog, FEATURES_DIR, FeatureOp, GEOPACKAGE_FILE, LogCounts, LogEntry,
-    MAX_FEATURE_BYTES, NewAttachment, NewDataset, NewDomain, NewFeature, NewField, NewRelationship,
-    NewSchema, NewSubtype, SIDECAR_FILE, Sidecar, UpdateFeature, dataset_file_name, fnv1a,
-    safe_file_name,
+    ATTACHMENTS_DIR, Action, AttachmentOp, AttributeRuleType, BreakingRow, DatasetPlan,
+    DeleteAttachment, DeleteFeature, ExtractionLog, FEATURES_DIR, FeatureOp, GEOPACKAGE_FILE,
+    LogCounts, LogEntry, MAX_FEATURE_BYTES, NewAttachment, NewAttributeRule, NewDataset, NewDomain,
+    NewFeature, NewField, NewRelationship, NewSchema, NewSubtype, NewTopologyRule, SIDECAR_FILE,
+    Sidecar, TopologyRuleKind, UpdateFeature, dataset_file_name, fnv1a, safe_file_name,
 };
 
 /// A thing verne can read.

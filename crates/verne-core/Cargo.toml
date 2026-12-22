@@ -8,9 +8,16 @@ authors.workspace = true
 description = "Inventory model and report rendering for verne"
 
 [dependencies]
+ptolemy-arcade = { git = "https://github.com/GeoLang/ptolemy.git", branch = "master" }
+ptolemy-core = { git = "https://github.com/GeoLang/ptolemy.git", branch = "master" }
 serde = { version = "1", features = ["derive"] }
 # best-effort float parsing does not round-trip its own shortest output, and a
 # reparsed feature must equal the one that was written: the delta diff and a
 # load both reread what an extraction serialised
 serde_json = { version = "1", features = ["float_roundtrip"] }
-time = { version = "0.3", features = ["formatting"] }
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+uuid = { version = "1", features = ["v7"] }
+
+[dev-dependencies]
+tempfile = "3"

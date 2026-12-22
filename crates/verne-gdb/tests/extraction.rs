@@ -5,10 +5,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use verne_core::sidecar::Action;
-use verne_core::{AttachmentOp, Item, ItemKind, Report, SIDECAR_FILE, Sidecar, Verdict};
+use verne_core::{
+    AttachmentOp, AttributeRuleType, Item, ItemKind, NewAttributeRule, Report, SIDECAR_FILE,
+    Sidecar, TopologyRuleKind, Verdict,
+};
 use verne_gdb::GdbSource;
 
 fn fixture(dir: &Path) -> PathBuf {
+    fixture_with(dir, &[])
+}
+
+fn fixture_with(dir: &Path, options: &[&str]) -> PathBuf {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixture.py");
@@ -16,6 +23,7 @@ fn fixture(dir: &Path) -> PathBuf {
     let out = Command::new("python3")
         .arg(&script)
         .arg(&path)
+        .args(options)
         .output()
         .expect("python3 runs; the fixture needs the GDAL python bindings");
     assert!(
@@ -37,8 +45,12 @@ struct Extracted {
 }
 
 fn extract() -> Extracted {
+    extract_with(&[])
+}
+
+fn extract_with(options: &[&str]) -> Extracted {
     let dir = tempfile::tempdir().expect("tempdir");
-    let source = GdbSource::open(fixture(dir.path())).expect("the fixture opens");
+    let source = GdbSource::open(fixture_with(dir.path(), options)).expect("the fixture opens");
     let report = Report::build(&source).expect("the fixture inventories");
     let extraction = source
         .extract(&dir.path().join("out"), "operator@example.test")
@@ -147,8 +159,6 @@ fn the_log_names_the_losses_ptolemy_cannot_take() {
     assert!(!all.contains("composite"), "{all}");
     // a domain's description has a column the create route does not take
     assert!(all.contains("the description"), "{all}");
-    // a domain binds to a field only through a subtype
-    assert!(all.contains("domain_assignments"), "{all}");
     // the origin key cannot be said through the API
     assert!(all.contains("origin_primary_key"), "{all}");
 }
@@ -167,6 +177,7 @@ fn every_user_table_becomes_a_dataset() {
         [
             "wells",
             "pads",
+            "pipes",
             "well_labels",
             "plots",
             "gauges",
@@ -318,7 +329,7 @@ fn subtypes_carry_their_codes_defaults_and_domain_names() {
     assert_eq!(wells.subtypes.len(), 2);
 
     let active = &wells.subtypes[0];
-    assert_eq!(active.subtype_field, "status");
+    assert_eq!(active.subtype_field, "well_type");
     assert_eq!(active.name, "Active well");
     assert_eq!(active.code, 1);
     assert!(active.is_default);
@@ -418,6 +429,7 @@ fn the_geopackage_holds_one_layer_per_dataset() {
             "gauges",
             "inspections",
             "pads",
+            "pipes",
             "plots",
             "stray_points",
             "well_labels",
@@ -425,7 +437,7 @@ fn the_geopackage_holds_one_layer_per_dataset() {
         ]
     );
     // the system and attachment tables were not asked for
-    assert_eq!(count, 7);
+    assert_eq!(count, 8);
 }
 
 /// OBJECTID is the geodatabase's feature id rather than a field, and a
@@ -470,7 +482,7 @@ fn the_log_reports_the_geopackage_separately_from_the_dataset() {
                 .is_some_and(|to| to.starts_with("features.gpkg"))
         })
         .collect();
-    assert_eq!(rows.len(), 7, "one per dataset: {rows:#?}");
+    assert_eq!(rows.len(), 8, "one per dataset: {rows:#?}");
 
     let wells = rows
         .iter()
@@ -519,7 +531,7 @@ fn many_threads_can_extract_at_once() {
             .collect()
     });
 
-    assert_eq!(extracted, vec![7; 8]);
+    assert_eq!(extracted, vec![8; 8]);
 }
 
 // ─── The dataset schema ─────────────────────────────────────────────
@@ -543,6 +555,8 @@ fn every_column_reaches_the_schema_with_its_type() {
             ("status", "string"),
             // ptolemy has no field type for bytes
             ("logo", "string"),
+            ("well_type", "integer"),
+            ("drilled", "date"),
         ]
     );
     // the fixture's columns all take a null, so ptolemy is asked for nothing
@@ -590,7 +604,7 @@ fn a_column_type_ptolemy_cannot_name_is_a_loss_in_both() {
     let shortfall = wells.verdict.shortfall();
     assert!(shortfall.contains("logo (Binary)"), "{shortfall}");
     assert!(
-        shortfall.contains("string, integer, float, boolean, array and object"),
+        shortfall.contains("string, integer, float, boolean, array, object and date"),
         "{shortfall}"
     );
 
@@ -680,6 +694,7 @@ fn every_dataset_names_a_file_of_insert_operations() {
     // ptolemy's properties are JSON and the schema declares the blob column a
     // string, so a value for it would arrive as something it is not
     assert!(wells[0]["properties"].get("logo").is_none(), "{wells:?}");
+    assert_eq!(wells[0]["properties"]["drilled"], "2024-05-01T10:20:30Z");
 }
 
 /// A row from a table with no geometry: ptolemy's insert takes a geometry and
@@ -1032,4 +1047,209 @@ fn every_dataset_declares_the_reference_its_geometry_arrives_in() {
     for plan in &extracted.sidecar.datasets {
         assert_eq!(plan.dataset.srid, 4326, "{}", plan.source_table);
     }
+}
+
+// ─── Rules ──────────────────────────────────────────────────────────
+
+fn rule<'a>(extracted: &'a Extracted, name: &str) -> &'a NewAttributeRule {
+    extracted
+        .sidecar
+        .dataset("wells")
+        .expect("wells")
+        .attribute_rules
+        .iter()
+        .find(|rule| rule.name == name)
+        .unwrap_or_else(|| panic!("{name} is not carried"))
+}
+
+#[test]
+fn attribute_rules_reach_the_sidecar_as_ptolemy_takes_them() {
+    let extracted = extract();
+    let limit = rule(&extracted, "Depth limit");
+    assert_eq!(
+        limit.expression,
+        "// name & depth\nvar name = $feature.well_name;\nif ($feature.depth < 100000   && name != 'Dry & \"<empty>\"') {\n    return true;\n}\nreturn { \"errorMessage\": \"refused: \" + name };\n"
+    );
+    assert_eq!(limit.rule_type, AttributeRuleType::Constraint);
+    assert_eq!(limit.trigger_event, "insert,update");
+    assert_eq!(limit.error_number, Some(1001));
+    assert_eq!(limit.error_message.as_deref(), Some("too deep & <dry>"));
+    assert_eq!(limit.execution_order, 2);
+    assert_eq!(limit.subtype_codes, None);
+    assert!(!limit.batch);
+
+    let review = rule(&extracted, "Depth review");
+    assert_eq!(review.rule_type, AttributeRuleType::Validation);
+    assert_eq!((review.trigger_event.as_str(), review.batch), ("", true));
+    assert_eq!(review.severity, Some(2));
+
+    let names = rule(&extracted, "Upper names");
+    assert_eq!(names.rule_type, AttributeRuleType::Calculation);
+    assert_eq!(names.field_name.as_deref(), Some("well_name"));
+    assert_eq!((names.trigger_event.as_str(), names.batch), ("", true));
+
+    let pads = rule(&extracted, "Pads around");
+    assert_eq!(pads.subtype_codes, Some(vec![1]));
+    assert_eq!(pads.trigger_event, "insert");
+    assert!(!rule(&extracted, "Switched off").enabled);
+
+    let wells = extracted.sidecar.dataset("wells").expect("wells");
+    for refused in ["Next number", "Unreadable"] {
+        assert!(
+            !wells
+                .attribute_rules
+                .iter()
+                .any(|rule| rule.name == refused),
+            "{refused} is carried"
+        );
+    }
+}
+
+#[test]
+fn a_dataset_has_the_catalogue_id_a_rule_names_it_by() {
+    let extracted = extract();
+    let pads = extracted.sidecar.dataset("pads").expect("pads");
+    let id = pads.dataset.source_catalog_id.as_deref().expect("an id");
+    assert!(id.starts_with('{'), "{id}");
+    assert!(
+        rule(&extracted, "Pads around").expression.contains(id),
+        "{id}"
+    );
+}
+
+#[test]
+fn a_dataset_names_the_reference_its_originals_are_in() {
+    let extracted = extract();
+    let reference = |name: &str| {
+        let dataset = &extracted.sidecar.dataset(name).expect(name).dataset;
+        (dataset.native_srid, dataset.native_crs_wkt.is_some())
+    };
+    assert_eq!(reference("wells"), (None, false));
+    assert_eq!(reference("plots"), (Some(26919), false));
+    assert_eq!(reference("gauges"), (None, true));
+}
+
+#[test]
+fn a_column_names_the_domain_bound_to_it() {
+    let extracted = extract();
+    let wells = extracted.sidecar.dataset("wells").expect("wells");
+    let bound: Vec<(&str, &str)> = wells
+        .schema
+        .fields
+        .iter()
+        .filter_map(|field| Some((field.name.as_str(), field.domain.as_deref()?)))
+        .collect();
+    assert_eq!(
+        bound,
+        [("depth", "depth_range"), ("status", "status_codes")]
+    );
+}
+
+#[test]
+fn only_topology_rules_over_clean_data_reach_the_sidecar() {
+    let extracted = extract();
+    let rules = &extracted.sidecar.topology_rules;
+    let kinds: Vec<TopologyRuleKind> = rules.iter().map(|rule| rule.rule).collect();
+    assert_eq!(
+        kinds,
+        [
+            TopologyRuleKind::PolygonsMustNotOverlap,
+            TopologyRuleKind::LineEndpointsMustBeCoveredBy
+        ]
+    );
+
+    assert_eq!(rules[0].topology, "Water_Topology");
+    assert_eq!(rules[0].dataset, "pads");
+    assert_eq!(rules[0].covering_dataset, None);
+    assert_eq!(rules[0].tolerance, 0.001);
+    assert_eq!(rules[0].tolerance_srid, Some(4326));
+    assert_eq!(rules[1].dataset, "pipes");
+    assert_eq!(rules[1].covering_dataset.as_deref(), Some("wells"));
+
+    let topology = extracted
+        .sidecar
+        .log
+        .entries
+        .iter()
+        .find(|entry| entry.detail.starts_with("topology over"))
+        .expect("the topology is logged");
+    assert_eq!(
+        topology.destination.as_deref(),
+        Some("topology rules of Water_Topology")
+    );
+}
+
+#[test]
+fn rows_that_keep_every_rule_break_none() {
+    let extracted = extract();
+    assert_eq!(extracted.sidecar.breaking_rows, []);
+}
+
+#[test]
+fn a_row_that_breaks_a_domain_or_a_constraint_is_listed_and_kept() {
+    let extracted = extract_with(&["--breaking-rows"]);
+    let wells = features(&extracted, "wells");
+    assert_eq!(wells.len(), 3);
+
+    let rows = &extracted.sidecar.breaking_rows;
+    let named: Vec<(&str, &str, Option<i64>, &str)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.dataset.as_str(),
+                row.rule.as_str(),
+                row.object_id,
+                row.message.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (
+                "wells",
+                "domain of depth",
+                Some(2),
+                "field 'depth' value 9000 is not in domain 'depth_range'"
+            ),
+            (
+                "wells",
+                "Depth limit",
+                Some(3),
+                "refused: Dry & \"<empty>\""
+            ),
+        ]
+    );
+    assert_eq!(rows[0].feature_id, wells[1]["feature_id"]);
+    assert_eq!(rows[1].feature_id, wells[2]["feature_id"]);
+
+    let logged = extracted
+        .sidecar
+        .log
+        .entries
+        .iter()
+        .find(|entry| entry.detail == "1 row breaking \"Depth limit\"")
+        .expect("the broken rule is logged");
+    let Action::Skipped { reason } = &logged.action else {
+        panic!("ptolemy refuses the row: {logged:?}");
+    };
+    assert!(reason.contains("object id 3"), "{reason}");
+}
+
+#[test]
+fn a_rule_that_needs_postgis_is_logged_as_not_checked() {
+    let extracted = extract_with(&["--breaking-rows"]);
+    let unchecked: Vec<&str> = extracted
+        .sidecar
+        .log
+        .entries
+        .iter()
+        .filter(|entry| entry.detail.starts_with("rows checked against"))
+        .map(|entry| entry.detail.as_str())
+        .collect();
+    assert_eq!(
+        unchecked,
+        ["rows checked against attribute rule \"Large buffer\""]
+    );
+    assert!(rule(&extracted, "Large buffer").enabled);
 }

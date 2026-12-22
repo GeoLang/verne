@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use verne_core::{Report, Sidecar};
 use verne_kml::KmlSource;
-use verne_load::Loader;
+use verne_load::{LoadError, Loader, log_refused_rows};
 
 #[derive(Parser)]
 #[command(
@@ -63,14 +63,21 @@ enum Command {
         #[arg(long, value_name = "NAME")]
         owner: Option<String>,
     },
-    /// Create the datasets, domains, subtypes, relationship classes, features
-    /// and attachments an extraction produced in a running ptolemy
+    /// Create the datasets, domains, subtypes, relationship classes, features,
+    /// attachments, attribute rules and topology rules an extraction produced in
+    /// a running ptolemy
     Load {
         /// Directory an earlier `verne extract` wrote
         path: PathBuf,
         /// Root ptolemy is served at, such as http://localhost:3000
         #[arg(long, value_name = "URL")]
         ptolemy: String,
+        #[arg(
+            long,
+            value_name = "UUID",
+            help = "Attach every dataset to this ptolemy project, which makes it private. Attribute rules that read another dataset need it. Refused for a delta"
+        )]
+        project: Option<uuid::Uuid>,
     },
 }
 
@@ -128,7 +135,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Command::Services { portal, owner } => services(&portal, owner.as_deref()),
-        Command::Load { path, ptolemy } => load(&path, &ptolemy),
+        Command::Load {
+            path,
+            ptolemy,
+            project,
+        } => load(&path, &ptolemy, project),
     }
 }
 
@@ -227,7 +238,11 @@ fn services(portal: &str, owner: Option<&str>) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
-fn load(path: &Path, ptolemy: &str) -> Result<(), Box<dyn std::error::Error>> {
+fn load(
+    path: &Path,
+    ptolemy: &str,
+    project: Option<uuid::Uuid>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let token = std::env::var(TOKEN_VAR).map_err(|_| {
         format!("set {TOKEN_VAR} to a ptolemy bearer token that may write; the load creates the datasets itself and holds the grant that gives it")
     })?;
@@ -239,8 +254,24 @@ fn load(path: &Path, ptolemy: &str) -> Result<(), Box<dyn std::error::Error>> {
     // the feature files and the attachment blobs are named relative to the
     // sidecar, so the directory holding it is what the loader reads from
     let directory = sidecar_path.parent().unwrap_or(Path::new("."));
-    let sidecar = Sidecar::from_json(&std::fs::read_to_string(&sidecar_path)?)?;
-    let loaded = Loader::new(ptolemy, &token)?.load(&sidecar, directory)?;
+    let mut sidecar = Sidecar::from_json(&std::fs::read_to_string(&sidecar_path)?)?;
+    let mut loader = Loader::new(ptolemy, &token)?;
+    if let Some(project) = project {
+        loader = loader.into_project(project);
+    }
+    let result = loader.load(&sidecar, directory);
+    if let Err(LoadError::CheckRefused(rows)) = &result {
+        log_refused_rows(&mut sidecar.log, rows);
+        std::fs::write(&sidecar_path, sidecar.to_json() + "\n")?;
+    }
+    let loaded = result?;
+    if !loaded.dropped_topology_rules.is_empty() {
+        for dropped in &loaded.dropped_topology_rules {
+            dropped.log(&mut sidecar.log);
+            println!("{}", dropped.sentence());
+        }
+        std::fs::write(&sidecar_path, sidecar.to_json() + "\n")?;
+    }
     if sidecar.incremental {
         // nothing is created on this path: the ops go onto the datasets the
         // full extraction's load made

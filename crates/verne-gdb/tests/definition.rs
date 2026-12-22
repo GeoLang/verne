@@ -113,3 +113,36 @@ fn the_root_element_names_the_kind_of_item() {
         Some("DETopology")
     );
 }
+
+#[test]
+fn a_script_keeps_its_operators_quotes_spacing_and_line_breaks() {
+    let script = "// a & b\r\nif ($feature.depth < 5  && $feature.name != \"x\") {\n    return '\u{e9}' ;\n}\n";
+    let stored = script
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
+        .replace('\u{e9}', "&#xE9;");
+    let rule = |script: &str| {
+        let xml = format!(
+            "<DEFeatureClassInfo><AttributeRules><AttributeRule><Name>Depth &amp; name</Name><ErrorMessage>5 &lt; 6</ErrorMessage><ScriptExpression>{script}</ScriptExpression></AttributeRule></AttributeRules></DEFeatureClassInfo>"
+        );
+        definition::parse(&xml).attribute_rules.remove(0)
+    };
+
+    assert_eq!(rule(&stored).script_expression, script);
+    assert_eq!(rule(&stored).name, "Depth & name");
+    assert_eq!(rule(&stored).error_message.as_deref(), Some("5 < 6"));
+    assert_eq!(
+        rule(&format!("<![CDATA[{script}]]>")).script_expression,
+        script
+    );
+}
+
+#[test]
+fn a_topology_name_keeps_its_ampersand() {
+    let topology = verne_gdb::topology::parse(
+        "<DETopology><Name>Roads &amp; rails</Name><FeatureClassNames><Name>a&lt;b</Name></FeatureClassNames></DETopology>",
+    );
+    assert_eq!(topology.name, "Roads & rails");
+    assert_eq!(topology.feature_class_names, ["a<b"]);
+}

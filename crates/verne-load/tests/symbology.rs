@@ -87,10 +87,14 @@ fn a_sidecar(incremental: bool) -> Sidecar {
             srid: 4326,
             geometry_type: "point".into(),
             created_by: "verne-load test".into(),
+            native_srid: None,
+            native_crs_wkt: None,
+            source_catalog_id: None,
         },
         schema: NewSchema { fields: Vec::new() },
         domains: Vec::new(),
         subtypes: Vec::new(),
+        attribute_rules: Vec::new(),
     };
     Sidecar {
         source: SourceDescription::new("ArcGIS Feature Service", "the symbology load test"),
@@ -100,6 +104,8 @@ fn a_sidecar(incremental: bool) -> Sidecar {
         relationships: Vec::new(),
         attachments: Vec::new(),
         log: ExtractionLog::new("verne-load test"),
+        topology_rules: Vec::new(),
+        breaking_rows: Vec::new(),
     }
 }
 
@@ -178,6 +184,7 @@ fn a_schema_still_goes_first() {
             field_type: "integer".into(),
             required: false,
             alias: None,
+            domain: None,
         }],
     };
 

@@ -13,15 +13,16 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use geoplumb::elements::{
-    Cardinality, DomainKind, FieldDomain, RangeBound, RelatedTableType, Relationship,
-    RelationshipType, WrittenTable, write_filegdb_geopackage,
+    Cardinality, RelatedTableType, Relationship, RelationshipType, WrittenTable,
+    write_filegdb_geopackage,
 };
 use verne_core::{
     AttachmentOp, DatasetPlan, ExtractionLog, GEOPACKAGE_FILE, Item, ItemKind, NewDataset,
     NewDomain, NewField, NewRelationship, NewSchema, NewSubtype, SIDECAR_FILE, Sidecar, Source,
+    check_rows,
 };
 
-use crate::features;
+use crate::features::{self, OriginalRef};
 use crate::scan::{self, Scan, Table};
 use crate::source::{GdbError, GdbSource};
 use crate::verdict;
@@ -58,6 +59,31 @@ impl GdbSource {
 
         let mut datasets = dataset_plans(&scan, operator, &mut placed, &mut conversions);
         let relationships = relationship_classes(&scan, &datasets, &mut placed);
+        let mut topology_rules = Vec::new();
+        for judged in verdict::topology_rules(&scan) {
+            if let Some(rule) = judged.carried {
+                placed.push((
+                    judged.item,
+                    Placed::At(format!("topology rules of {}", rule.dataset)),
+                ));
+                topology_rules.push(rule);
+            }
+        }
+        for scanned in &scan.topologies {
+            let topology = &scanned.topology;
+            let carried = topology_rules
+                .iter()
+                .any(|rule| rule.topology == topology.name);
+            placed.push((
+                verdict::topology_item(topology),
+                match carried {
+                    true => Placed::At(format!("topology rules of {}", topology.name)),
+                    false => Placed::Left(
+                        "none of the topology's rules could be carried, so there is nothing of it to create".into(),
+                    ),
+                },
+            ));
+        }
 
         let geopackage_path = directory.join(GEOPACKAGE_FILE);
         let tables: Vec<&str> = datasets
@@ -120,6 +146,14 @@ impl GdbSource {
             &mut placed,
             &mut conversions,
         );
+        let object_ids: BTreeMap<&str, &[u64]> = written
+            .files
+            .iter()
+            .map(|file| (file.source_table.as_str(), file.object_ids.as_slice()))
+            .collect();
+        let check = check_rows(directory, &datasets, &|dataset, line, _| {
+            i64::try_from(object_ids[dataset][line]).ok()
+        })?;
 
         let mut log = ExtractionLog::new(operator);
         // walked in report order, so the log reads down the same list the
@@ -149,6 +183,8 @@ impl GdbSource {
             }
         }
 
+        check.log(&mut log);
+
         let sidecar = Sidecar {
             source: self.describe(),
             incremental: false,
@@ -157,6 +193,8 @@ impl GdbSource {
             relationships,
             attachments,
             log,
+            topology_rules,
+            breaking_rows: check.breaking_rows,
         };
         let sidecar_path = directory.join(SIDECAR_FILE);
         std::fs::write(&sidecar_path, sidecar.to_json() + "\n").map_err(|source| {
@@ -239,7 +277,7 @@ fn left_behind(kind: ItemKind) -> &'static str {
             "ptolemy takes a metadata record through a route of its own, which this extraction does not use"
         }
         _ => {
-            "this extraction writes datasets, domains, subtypes, relationship classes, features and attachments, and nothing else"
+            "this extraction writes datasets, domains, subtypes, relationship classes, attribute rules, topology rules, features and attachments, and nothing else"
         }
     }
 }
@@ -333,7 +371,7 @@ fn dataset_plans(
             });
         }
         let (domains, subtypes) = semantics_of(scan, table, conversions);
-        let schema = columns_of(table, conversions);
+        let schema = columns_of(table, &domains, conversions);
         placed.push((
             verdict::table_item(table),
             Placed::At(format!("dataset {}", table.name)),
@@ -348,6 +386,21 @@ fn dataset_plans(
             };
             placed.push((item, destination));
         }
+        let mut attribute_rules = Vec::new();
+        for judged in verdict::attribute_rules(scan, table) {
+            if let Some(rule) = judged.carried {
+                placed.push((
+                    judged.item,
+                    Placed::At(format!("attribute rules of {}", table.name)),
+                ));
+                attribute_rules.push(rule);
+            }
+        }
+        let (native_srid, native_crs_wkt) = match features::original_reference(table) {
+            Some(OriginalRef::Code(PTOLEMY_SRID)) | None => (None, None),
+            Some(OriginalRef::Code(code)) => (Some(code), None),
+            Some(OriginalRef::Wkt(wkt)) => (None, Some(wkt)),
+        };
         plans.push(DatasetPlan {
             source_table: table.name.clone(),
             layer: None,
@@ -361,10 +414,14 @@ fn dataset_plans(
                 srid: PTOLEMY_SRID,
                 geometry_type: geometry_type.to_string(),
                 created_by: operator.to_string(),
+                native_srid,
+                native_crs_wkt,
+                source_catalog_id: table.catalog_id.clone(),
             },
             schema,
             domains,
             subtypes,
+            attribute_rules,
         });
     }
     place_domains(scan, &plans, placed, conversions);
@@ -392,16 +449,34 @@ fn semantics_of(
         let Some(domain) = scan.domains.iter().find(|held| held.name == name) else {
             continue;
         };
-        domains.push(new_domain(domain, &table.name, conversions));
+        // the domain's own row says why ptolemy refuses it
+        let Ok(carried) = verdict::carried_domain(domain) else {
+            continue;
+        };
+        if let (_, Some(loss)) = verdict::domain_field_type(domain.field_type) {
+            conversions.push(Conversion {
+                location: domain.name.clone(),
+                kind: ItemKind::AttributeSchema,
+                detail: format!("domain field type recorded as {}", carried.field_type),
+                destination: Some(format!("domains of {}", table.name)),
+                losses: vec![loss],
+            });
+        }
+        domains.push(carried);
     }
-    (domains, subtypes_of(table, conversions))
+    let subtypes = subtypes_of(table, &domains, conversions);
+    (domains, subtypes)
 }
 
 /// The table's columns as ptolemy's dataset schema holds them.
 ///
 /// This is where a field alias lands. It is the only home the platform has for
 /// one, and storing it is the whole of what happens to it: nothing displays it.
-fn columns_of(table: &Table, conversions: &mut Vec<Conversion>) -> NewSchema {
+fn columns_of(
+    table: &Table,
+    domains: &[NewDomain],
+    conversions: &mut Vec<Conversion>,
+) -> NewSchema {
     let mut fields = Vec::new();
     let mut retyped = Vec::new();
     for field in &table.fields {
@@ -414,6 +489,11 @@ fn columns_of(table: &Table, conversions: &mut Vec<Conversion>) -> NewSchema {
             field_type: field_type.to_string(),
             required: field.not_null,
             alias: field.alias.clone(),
+            domain: field.domain.clone().filter(|name| {
+                domains
+                    .iter()
+                    .any(|domain| domain.name == *name && domain.field_type == field_type)
+            }),
         });
     }
     if !retyped.is_empty() {
@@ -448,43 +528,6 @@ fn domains_used_by(table: &Table) -> Vec<String> {
     names
 }
 
-fn new_domain(domain: &FieldDomain, dataset: &str, conversions: &mut Vec<Conversion>) -> NewDomain {
-    let (field_type, retyped) = verdict::domain_field_type(domain.field_type);
-    if let Some(loss) = retyped {
-        conversions.push(Conversion {
-            location: domain.name.clone(),
-            kind: ItemKind::AttributeSchema,
-            detail: format!("domain field type recorded as {field_type}"),
-            destination: Some(format!("domains of {dataset}")),
-            losses: vec![loss],
-        });
-    }
-    match &domain.kind {
-        DomainKind::Coded(values) => NewDomain::coded(
-            domain.name.clone(),
-            field_type,
-            values
-                .iter()
-                .map(|value| (value.code.clone(), value.label.clone())),
-        ),
-        DomainKind::Range { minimum, maximum } => NewDomain::range(
-            domain.name.clone(),
-            field_type,
-            numeric_bound(minimum),
-            numeric_bound(maximum),
-        ),
-    }
-}
-
-fn numeric_bound(bound: &RangeBound) -> Option<f64> {
-    // ptolemy keeps range bounds as numbers, so a datetime bound leaves that end open
-    match bound {
-        RangeBound::Integer(value) => Some(f64::from(*value)),
-        RangeBound::Real(value) => Some(*value),
-        RangeBound::DateTime(_) => None,
-    }
-}
-
 /// Log every domain once, against the datasets it went into. A geodatabase
 /// holds one domain for the whole workspace and ptolemy holds one per dataset,
 /// so a domain two tables use becomes two rows, and one no table uses has no
@@ -502,6 +545,9 @@ fn place_domains(
             .map(|plan| plan.dataset.name.as_str())
             .collect();
         let item = verdict::domain_item(scan, domain);
+        if verdict::carried_domain(domain).is_err() {
+            continue;
+        }
         if holders.is_empty() {
             placed.push((
                 item,
@@ -536,11 +582,16 @@ fn typed_default(table: &Table, field_name: &str, default: &str) -> Option<serde
     match verdict::schema_field_type(&field.kind).0 {
         "integer" => default.parse::<i64>().ok().map(serde_json::Value::from),
         "float" => default.parse::<f64>().ok().map(serde_json::Value::from),
+        "date" => Some(serde_json::Value::from(features::date_time_text(default))),
         _ => Some(serde_json::Value::String(default.to_string())),
     }
 }
 
-fn subtypes_of(table: &Table, conversions: &mut Vec<Conversion>) -> Vec<NewSubtype> {
+fn subtypes_of(
+    table: &Table,
+    domains: &[NewDomain],
+    conversions: &mut Vec<Conversion>,
+) -> Vec<NewSubtype> {
     let definition = &table.definition;
     let Some(field) = &definition.subtype_field else {
         return Vec::new();
@@ -574,7 +625,9 @@ fn subtypes_of(table: &Table, conversions: &mut Vec<Conversion>) -> Vec<NewSubty
                     None => untyped.push(format!("{}.{}", subtype.name, info.name)),
                 }
             }
-            if let Some(domain) = &info.domain {
+            if let Some(domain) = &info.domain
+                && domains.iter().any(|held| held.name == *domain)
+            {
                 domain_assignments.insert(info.name.clone(), domain.clone());
             }
         }
@@ -741,10 +794,14 @@ mod tests {
                     srid: PTOLEMY_SRID,
                     geometry_type: "point".into(),
                     created_by: "operator".into(),
+                    native_srid: None,
+                    native_crs_wkt: None,
+                    source_catalog_id: None,
                 },
                 schema: NewSchema { fields: Vec::new() },
                 domains: Vec::new(),
                 subtypes: Vec::new(),
+                attribute_rules: Vec::new(),
             })
             .collect()
     }

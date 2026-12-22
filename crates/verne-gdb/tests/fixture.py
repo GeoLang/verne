@@ -10,19 +10,23 @@ open, and returns False rather than raising. Every call that answers with a
 bool is checked here, so a fixture that did not come out whole fails at the
 call that failed and not in a test three files away.
 
-usage: python3 fixture.py <path-to-create.gdb>
+With --breaking-rows, wells also has a row outside depth_range and a row that
+breaks the "Depth limit" constraint rule.
+
+usage: python3 fixture.py <path-to-create.gdb> [--breaking-rows]
 """
 
 import os
 import shutil
 import sys
+from xml.sax.saxutils import escape
 
 from osgeo import gdal, ogr, osr
 
 gdal.UseExceptions()
 
 
-def build(path):
+def build(path, breaking_rows):
     if os.path.exists(path):
         shutil.rmtree(path)
 
@@ -38,16 +42,36 @@ def build(path):
     wells.CreateField(ogr.FieldDefn("depth", ogr.OFTInteger))
     wells.CreateField(ogr.FieldDefn("status", ogr.OFTString))
     wells.CreateField(ogr.FieldDefn("logo", ogr.OFTBinary))
+    # a subtype field is an integer in every geodatabase ArcGIS writes
+    wells.CreateField(ogr.FieldDefn("well_type", ogr.OFTInteger))
+    wells.CreateField(ogr.FieldDefn("drilled", ogr.OFTDateTime))
 
-    feature = ogr.Feature(wells.GetLayerDefn())
-    feature.SetField("well_name", "Alpha")
-    feature.SetField("depth", 120)
-    feature.SetField("status", "A")
-    feature.SetGeometry(ogr.CreateGeometryFromWkt("POINT (1 2)"))
-    wells.CreateFeature(feature)
+    rows = [("Alpha", 120, "POINT (1 2)")]
+    if breaking_rows:
+        rows += [("Bravo", 9000, "POINT (3 4)"), (FORBIDDEN_NAME, 80, "POINT (5 6)")]
+    for well_name, depth, point in rows:
+        feature = ogr.Feature(wells.GetLayerDefn())
+        feature.SetField("well_name", well_name)
+        feature.SetField("depth", depth)
+        feature.SetField("status", "A")
+        feature.SetField("well_type", 1)
+        if well_name == "Alpha":
+            feature.SetField("drilled", "2024/05/01 10:20:30")
+        feature.SetGeometry(ogr.CreateGeometryFromWkt(point))
+        wells.CreateFeature(feature)
 
     # a feature dataset, which is the geodatabase's grouping of classes
-    ds.CreateLayer("pads", srs, ogr.wkbPolygon, options=["FEATURE_DATASET=Water"])
+    water = ["FEATURE_DATASET=Water"]
+    pads = ds.CreateLayer("pads", srs, ogr.wkbPolygon, options=water)
+    pad = ogr.Feature(pads.GetLayerDefn())
+    pad.SetGeometry(ogr.CreateGeometryFromWkt("POLYGON ((0 0,0 1,1 1,1 0,0 0))"))
+    pads.CreateFeature(pad)
+    pipes = ds.CreateLayer("pipes", srs, ogr.wkbLineString, options=water)
+    pipe = ogr.Feature(pipes.GetLayerDefn())
+    pipe.SetGeometry(ogr.CreateGeometryFromWkt("LINESTRING (1 2,2 2)"))
+    pipes.CreateFeature(pipe)
+
+    add_topology_errors(ds, srs)
 
     # an annotation class is an ordinary polygon layer until its definition
     # says otherwise, which is patched in below
@@ -147,6 +171,29 @@ def build(path):
     verify(path)
 
 
+def add_topology_errors(ds, srs):
+    ds.CreateLayer("T_1_DirtyAreas", srs, ogr.wkbPolygon)
+    errors = ds.CreateLayer("T_1_PointErrors", srs, ogr.wkbPoint)
+    for name in (
+        "OriginClassID",
+        "OriginID",
+        "DestClassID",
+        "DestID",
+        "TopoRuleType",
+        "TopoRuleID",
+        "IsException",
+    ):
+        errors.CreateField(ogr.FieldDefn(name, ogr.OFTInteger))
+    for is_exception in (0, 1):
+        dangle = ogr.Feature(errors.GetLayerDefn())
+        dangle.SetField("OriginID", 1)
+        dangle.SetField("TopoRuleType", 21)
+        dangle.SetField("TopoRuleID", DANGLES_RULE_ID)
+        dangle.SetField("IsException", is_exception)
+        dangle.SetGeometry(ogr.CreateGeometryFromWkt("POINT (2 2)"))
+        errors.CreateFeature(dangle)
+
+
 def ok(result, what):
     """GDAL answers these with a bool, and UseExceptions does not turn a False
     into an exception, so an unchecked call fails silently."""
@@ -183,7 +230,7 @@ def add_relationships(path):
 # definition blob whole, so these are written into the catalogue by hand, to
 # Esri's geodatabase XML schema, and read back through the driver like any
 # other definition.
-SUBTYPES = """  <SubtypeFieldName>status</SubtypeFieldName>
+SUBTYPES = """  <SubtypeFieldName>well_type</SubtypeFieldName>
   <DefaultSubtypeCode>1</DefaultSubtypeCode>
   <Subtypes xsi:type="typens:ArrayOfSubtype">
     <Subtype xsi:type="typens:Subtype">
@@ -209,11 +256,184 @@ METADATA = (
     "</dataIdInfo></metadata>"
 )
 
-TOPOLOGY = (
+FORBIDDEN_NAME = 'Dry & "<empty>"'
+
+DEPTH_LIMIT = """// name & depth
+var name = $feature.well_name;
+if ($feature.depth < 100000   && name != 'Dry & "<empty>"') {
+    return true;
+}
+return { "errorMessage": "refused: " + name };
+"""
+
+
+def attribute_rule(number, name, kind, script, **changes):
+    values = {
+        "ID": number,
+        "Name": name,
+        "Type": f"esriART{kind}",
+        "EvaluationOrder": number,
+        "FieldName": "",
+        "SubtypeCode": -1,
+        "Description": "",
+        "ErrorNumber": -1,
+        "ErrorMessage": "",
+        "UserEditable": "true",
+        "IsEnabled": "true",
+        "ReferencesExternalService": "false",
+        "ExcludeFromClientEvaluation": "false",
+        "ScriptExpression": script,
+        "TriggeringEvents": ["Insert", "Update"],
+        "Category": 2147483647,
+        "Severity": -1,
+        "Tags": "",
+        "Batch": "false",
+        "RequiredGeodatabaseClientVersion": "12.3",
+        "CreationTime": "2021-05-20T11:37:56",
+    }
+    values.update(changes)
+    values["TriggeringEvents"] = "".join(
+        f"<String>esriARTE{event}</String>" for event in values["TriggeringEvents"]
+    )
+    parts = []
+    for element, value in values.items():
+        if element == "TriggeringEvents":
+            parts.append(
+                f"<TriggeringEvents xsi:type='typens:ArrayOfString'>{value}</TriggeringEvents>"
+            )
+            continue
+        text = escape(str(value), {'"': "&quot;"})
+        parts.append(f"<{element}>{text}</{element}>")
+    return f"<AttributeRule xsi:type='typens:AttributeRule'>{''.join(parts)}</AttributeRule>"
+
+
+def attribute_rules(pads_uuid):
+    batch = {"Batch": "true", "TriggeringEvents": []}
+    rules = [
+        attribute_rule(
+            1, "Round depth", "Calculation", "Round($feature.depth)", FieldName="depth"
+        ),
+        attribute_rule(
+            2,
+            "Depth limit",
+            "Constraint",
+            DEPTH_LIMIT,
+            ErrorNumber=1001,
+            ErrorMessage="too deep & <dry>",
+        ),
+        attribute_rule(
+            3,
+            "Depth review",
+            "Validation",
+            "$feature.depth > 0",
+            ErrorMessage="no depth",
+            Severity=2,
+            **batch,
+        ),
+        attribute_rule(
+            4,
+            "Upper names",
+            "Calculation",
+            "Upper($feature.well_name)",
+            FieldName="well_name",
+            Tags="names",
+            ExcludeFromClientEvaluation="true",
+            **batch,
+        ),
+        attribute_rule(
+            5,
+            "Pads around",
+            "Calculation",
+            f"""Count(FeatureSetByName($datastore, "{pads_uuid}"))""",
+            FieldName="depth",
+            TriggeringEvents=["Insert"],
+            SubtypeCode=1,
+        ),
+        attribute_rule(
+            6,
+            "Next number",
+            "Calculation",
+            "NextSequenceValue('wells')",
+            FieldName="depth",
+        ),
+        attribute_rule(
+            7,
+            "Switched off",
+            "Constraint",
+            "false",
+            ErrorMessage="never passes",
+            IsEnabled="false",
+        ),
+        attribute_rule(
+            8,
+            "Needs a pad",
+            "Constraint",
+            f"""Count(FeatureSetByName($datastore, "{pads_uuid}")) == 1 && Count($featureSet) < 3""",
+            ErrorMessage="no pad",
+            TriggeringEvents=["Insert"],
+        ),
+        attribute_rule(
+            9,
+            "Large buffer",
+            "Constraint",
+            "Area(Buffer($feature, 1)) > 3",
+            ErrorMessage="small buffer",
+        ),
+        attribute_rule(
+            10, "Unreadable", "Calculation", "1", FieldName="depth", IsEnabled="maybe"
+        ),
+    ]
+    return (
+        "<AttributeRules xsi:type='typens:ArrayOfAttributeRule'>"
+        + "".join(rules)
+        + "</AttributeRules>"
+    )
+
+
+TOPOLOGY_TYPE = "{767152D3-ED66-4325-8774-420D46674E07}"
+DANGLES_RULE_ID = 2
+
+
+def topology(class_ids):
+    rules = [
+        (1, "esriTRTAreaNoOverlap", "pads", "pads"),
+        (DANGLES_RULE_ID, "esriTRTLineNoDangles", "pipes", "pipes"),
+        (3, "esriTRTLineEndpointCoveredByPoint", "pipes", "wells"),
+        (4, "esriTRTLineNoOverlap", "pipes", "pipes"),
+        (5, "esriTRTAreaNoGaps", "well_labels", "well_labels"),
+    ]
+    listed = "".join(
+        "<TopologyRule xsi:type='typens:TopologyRule'>"
+        f"<HelpString></HelpString><RuleID>{rule_id}</RuleID><Name></Name>"
+        f"<TopologyRuleType>{kind}</TopologyRuleType>"
+        f"<OriginClassID>{class_ids[origin]}</OriginClassID>"
+        f"<DestinationClassID>{class_ids[destination]}</DestinationClassID>"
+        "<TriggerErrorEvents>false</TriggerErrorEvents>"
+        "<AllOriginSubtypes>true</AllOriginSubtypes>"
+        "<AllDestinationSubtypes>true</AllDestinationSubtypes>"
+        "</TopologyRule>"
+        for rule_id, kind, origin, destination in rules
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        "<typens:DETopology xsi:type='typens:DETopology'"
+        ' xmlns:typens="http://www.esri.com/schemas/ArcGIS/10.8"'
+        ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+        "<CatalogPath>\\Water\\Water_Topology</CatalogPath>"
+        "<Name>Water_Topology</Name><DatasetType>esriDTTopology</DatasetType>"
+        "<ClusterTolerance>0.001</ClusterTolerance>"
+        "<FeatureClassNames xsi:type='typens:Names'>"
+        "<Name>pads</Name><Name>pipes</Name></FeatureClassNames>"
+        f"<TopologyRules xsi:type='typens:ArrayOfTopologyRule'>{listed}</TopologyRules>"
+        "<TopologyID>1</TopologyID></typens:DETopology>"
+    )
+
+
+UTILITY_NETWORK = (
     '<?xml version="1.0" encoding="UTF-8"?>'
-    '<typens:DETopology xmlns:typens="http://www.esri.com/schemas/ArcGIS/10.3">'
-    "<Name>Water_Topology</Name><DatasetType>esriDTTopology</DatasetType>"
-    "</typens:DETopology>"
+    '<typens:DEUtilityNetwork xmlns:typens="http://www.esri.com/schemas/ArcGIS/10.8">'
+    "<Name>Water_Network</Name><DatasetType>esriDTUtilityNetwork</DatasetType>"
+    "</typens:DEUtilityNetwork>"
 )
 
 
@@ -223,13 +443,33 @@ def patch_definitions(path):
     )
     items = ds.GetLayerByName("GDB_Items")
     end = "</typens:DEFeatureClassInfo>"
+    # GDAL gives most classes the same DSID, and ArcGIS gives each its own
+    class_ids = {"wells": 101, "pads": 102, "pipes": 103}
+    for item in items:
+        definition = item.GetField("Definition") or ""
+        name = item.GetField("Name")
+        if "DEFeatureClassInfo" not in definition:
+            continue
+        before, rest = definition.split("<DSID>")
+        class_id, after = rest.split("</DSID>")
+        if name in class_ids:
+            own = f"{before}<DSID>{class_ids[name]}</DSID>{after}"
+            item.SetField("Definition", own)
+            items.SetFeature(item)
+        else:
+            class_ids[name] = class_id
+    # GDAL gives an item a new UUID when it writes it
+    items.ResetReading()
+    uuids = {item.GetField("Name"): item.GetField("UUID") for item in items}
+    items.ResetReading()
     for item in items:
         name = item.GetField("Name")
         definition = item.GetField("Definition")
         if not definition:
             continue
         if name == "wells":
-            item.SetField("Definition", definition.replace(end, SUBTYPES + end))
+            added = SUBTYPES + attribute_rules(uuids["pads"])
+            item.SetField("Definition", definition.replace(end, added + end))
             item.SetField("Documentation", METADATA)
             items.SetFeature(item)
         elif name == "well_labels":
@@ -242,14 +482,19 @@ def patch_definitions(path):
             )
             items.SetFeature(item)
 
-    topology = ogr.Feature(items.GetLayerDefn())
-    topology.SetField("Name", "Water_Topology")
-    # the catalogue keys an item by its type GUID; the value is not read back,
-    # only the definition is, so any well-formed GUID does here
-    topology.SetField("Type", "{B7E2E7A5-1C1D-4E3C-9D8B-3A5A6E7C8D90}")
-    topology.SetField("Definition", TOPOLOGY)
-    items.CreateFeature(topology)
+    add_item(items, "Water_Topology", TOPOLOGY_TYPE, topology(class_ids))
+    # verne reads the kind from the definition, so any well-formed GUID does here
+    any_type = "{B7E2E7A5-1C1D-4E3C-9D8B-3A5A6E7C8D90}"
+    add_item(items, "Water_Network", any_type, UTILITY_NETWORK)
     ds = None
+
+
+def add_item(items, name, type_uuid, definition):
+    item = ogr.Feature(items.GetLayerDefn())
+    item.SetField("Name", name)
+    item.SetField("Type", type_uuid)
+    item.SetField("Definition", definition)
+    items.CreateFeature(item)
 
 
 def verify(path):
@@ -260,6 +505,9 @@ def verify(path):
         "layers": [
             "wells",
             "pads",
+            "pipes",
+            "T_1_DirtyAreas",
+            "T_1_PointErrors",
             "well_labels",
             "plots",
             "stray_points",
@@ -286,4 +534,4 @@ def verify(path):
 
 
 if __name__ == "__main__":
-    build(sys.argv[1])
+    build(sys.argv[1], "--breaking-rows" in sys.argv[2:])

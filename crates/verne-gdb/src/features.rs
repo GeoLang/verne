@@ -38,6 +38,7 @@ use verne_core::{
 
 use crate::scan::{Scan, Table, TableRole};
 use crate::source::GdbError;
+use crate::verdict;
 
 /// An empty geometry collection, hex WKB, little endian.
 ///
@@ -66,6 +67,8 @@ pub struct FeatureFile {
     /// the one reason why and no file was written.
     pub path: Option<String>,
     pub features: usize,
+    // one per line of the file
+    pub object_ids: Vec<u64>,
     /// What the write itself dropped, in the words the log will use.
     pub losses: Vec<String>,
 }
@@ -197,9 +200,22 @@ enum Projection {
 /// How a transformed class's original reference is said to ptolemy: by EPSG
 /// code when a single code names it, or by its WKT definition when none does,
 /// which is what a compound reference comes as.
-enum OriginalRef {
+pub enum OriginalRef {
     Code(i32),
     Wkt(String),
+}
+
+pub fn original_reference(table: &Table) -> Option<OriginalRef> {
+    match table.srid {
+        Some(code) => Some(OriginalRef::Code(code)),
+        None => table
+            .geometry
+            .as_ref()?
+            .wkt2()
+            .ok()
+            .flatten()
+            .map(OriginalRef::Wkt),
+    }
 }
 
 /// What has to happen to a layer's geometry, decided once per table.
@@ -228,10 +244,7 @@ fn projection(table: &Table) -> Projection {
     }
     // decided before the transform is built: the original's reference is a
     // fact about the source, not about whether it can be transformed
-    let original = match table.srid {
-        Some(code) => Some(OriginalRef::Code(code)),
-        None => geometry.wkt2().ok().flatten().map(OriginalRef::Wkt),
-    };
+    let original = original_reference(table);
     match ShapeTransform::new(from, &Crs::wgs84()) {
         Ok(transform) => Projection::Through(Box::new(transform), named, original),
         Err(error) => Projection::Refused(format!(
@@ -261,6 +274,7 @@ fn write_table(
                     source_table: table.name.clone(),
                     path: None,
                     features: 0,
+                    object_ids: Vec::new(),
                     losses: vec![reason],
                 },
                 None,
@@ -297,13 +311,14 @@ fn write_table(
             (
                 index,
                 field.name.as_str(),
-                crate::verdict::schema_field_type(&field.kind).0,
+                verdict::schema_field_type(&field.kind).0,
             )
         })
         .collect();
 
     let mut minted = key_field.map(|_| BTreeMap::new());
     let mut tally = Tally::default();
+    let mut object_ids = Vec::new();
     for row in stored.rows() {
         let row = row.map_err(|error| GdbError::Features {
             table: table.name.clone(),
@@ -331,6 +346,11 @@ fn write_table(
         };
         let mut properties = serde_json::Map::new();
         for (index, name, declared) in &readable {
+            if let FieldValue::DateTime(text) = &row.values[*index]
+                && !has_time_zone(text)
+            {
+                tally.without_time_zone += 1;
+            }
             if let Some(value) = json_value(&row.values[*index], declared) {
                 properties.insert((*name).to_string(), value);
             }
@@ -370,6 +390,7 @@ fn write_table(
             path: path.display().to_string(),
             source,
         })?;
+        object_ids.push(row.object_id);
         tally.written += 1;
     }
     out.flush().map_err(|source| GdbError::Write {
@@ -382,6 +403,7 @@ fn write_table(
             source_table: table.name.clone(),
             path: Some(relative),
             features: tally.written,
+            object_ids,
             losses: feature_losses(
                 table,
                 &tally,
@@ -404,6 +426,7 @@ struct Tally {
     oversized: usize,
     /// The biggest of those, in bytes, so the log says how far over it was.
     largest: usize,
+    without_time_zone: usize,
 }
 
 /// What reading the rows found, which is the part no verdict can know: the
@@ -447,6 +470,13 @@ fn feature_losses(
             of_rows(tally.unwritable, tally.read)
         ));
     }
+    if tally.without_time_zone > 0 {
+        losses.push(format!(
+            "the geodatabase states no time zone for {} date value{} here, and ptolemy's date type needs one, so each was written as UTC",
+            tally.without_time_zone,
+            plural(tally.without_time_zone)
+        ));
+    }
     if tally.oversized > 0 {
         losses.push(format!(
             "an insert bigger than the {MAX_FEATURE_BYTES} bytes ptolemy takes in a request on {}, {}, so they are in the GeoPackage and not in the feature file and no load will create them",
@@ -471,6 +501,19 @@ fn of_rows(some: usize, all: usize) -> String {
     }
 }
 
+fn has_time_zone(date_time: &str) -> bool {
+    date_time
+        .split_once('T')
+        .is_some_and(|(_, time)| time.contains(['Z', '+', '-']))
+}
+
+pub fn date_time_text(text: &str) -> String {
+    match has_time_zone(text) {
+        true => text.to_string(),
+        false => format!("{text}Z"),
+    }
+}
+
 /// One field as JSON, in the type the schema declared the column as.
 ///
 /// A value that will not fit the declared type is left out rather than sent as
@@ -478,18 +521,20 @@ fn of_rows(some: usize, all: usize) -> String {
 /// arriving as the wrong type would fail the whole batch.
 fn json_value(value: &FieldValue, declared: &str) -> Option<serde_json::Value> {
     let json = match value {
-        FieldValue::Null | FieldValue::Binary(_) => return None,
+        FieldValue::Binary(_) => return None,
+        // arcade in ptolemy raises on a property the feature does not have
+        FieldValue::Null => return Some(serde_json::Value::Null),
         FieldValue::Integer(number) => serde_json::Value::from(*number),
         FieldValue::Real(number) => serde_json::Number::from_f64(*number)
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),
-        FieldValue::Text(text)
-        | FieldValue::Date(text)
-        | FieldValue::Time(text)
-        | FieldValue::DateTime(text) => serde_json::Value::String(text.clone()),
+        FieldValue::DateTime(text) => serde_json::Value::String(date_time_text(text)),
+        FieldValue::Text(text) | FieldValue::Date(text) | FieldValue::Time(text) => {
+            serde_json::Value::String(text.clone())
+        }
     };
     let fits = match declared {
-        "string" => json.is_string(),
+        "string" | "date" => json.is_string(),
         "integer" => json.is_i64() || json.is_u64(),
         "float" => json.is_number(),
         _ => false,

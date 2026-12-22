@@ -4,9 +4,15 @@
 //! against the real routes; what differs here is only what the REST resources
 //! expose and withhold.
 
-use verne_core::{Item, ItemKind, Losses, Target, Verdict};
+use verne_core::{
+    ClassRead, Item, ItemKind, JudgedAttributeRule, Losses, NewDomain, Target, Verdict,
+    judge_attribute_rule, ptolemy_domain,
+};
 
-use crate::service::{Domain, DomainKind, Field, Layer, RelationshipEnd, Service};
+use crate::MAP_SERVICE;
+use crate::service::{
+    Domain, DomainKind, Field, Layer, RelationshipEnd, Service, attribute_rule, text,
+};
 
 /// Where anything that belongs to the service rather than to one layer is
 /// reported.
@@ -20,20 +26,9 @@ fn plural_u64(count: u64) -> &'static str {
     if count == 1 { "" } else { "s" }
 }
 
-/// A verdict is faithful only when nothing was found to lose, so a new loss
-/// cannot be added without downgrading the verdict that reports it.
-fn verdict_for(target: Target, losses: Vec<String>) -> Verdict {
-    match losses.split_first() {
-        None => Verdict::faithful(target),
-        Some((first, rest)) => {
-            Verdict::approximated(target, Losses::one(first.clone()).and_all(rest.to_vec()))
-        }
-    }
-}
-
 pub fn items(service: &Service) -> Vec<Item> {
     let mut items = Vec::new();
-    for layer in &service.layers {
+    for layer in service.layers.iter().filter(|layer| !layer.topology_member) {
         // a map service's tree holds layers that are not feature tables, and
         // each gets the one row that says what it is
         match layer.kind.as_deref() {
@@ -43,6 +38,10 @@ pub fn items(service: &Service) -> Vec<Item> {
             }
             Some("Raster Layer") => {
                 items.push(raster_item(layer));
+                continue;
+            }
+            Some("Topology Layer") => {
+                items.push(topology_item(service, layer));
                 continue;
             }
             Some("Annotation Layer") | Some("Dimension Layer") => {
@@ -55,6 +54,11 @@ pub fn items(service: &Service) -> Vec<Item> {
             items.push(item);
         }
         items.extend(domain_items(layer));
+        items.extend(
+            attribute_rules(service, layer)
+                .into_iter()
+                .map(|judged| judged.item),
+        );
         if layer.has_attachments {
             items.push(attachment_item(layer));
         }
@@ -69,6 +73,7 @@ pub fn items(service: &Service) -> Vec<Item> {
         }
     }
     items.extend(relationship_items(service));
+    items.extend(hidden_rules_item(service));
     items.push(versioning_item(service));
     if service.change_tracking {
         items.push(change_tracking_item(service));
@@ -154,7 +159,7 @@ pub fn layer_item(layer: &Layer) -> Item {
         layer.name.clone(),
         ItemKind::FeatureCollection,
         layer_detail(layer),
-        verdict_for(Target::Ptolemy, layer_losses(layer)),
+        Verdict::with_losses(Target::Ptolemy, layer_losses(layer)),
     )
 }
 
@@ -220,7 +225,7 @@ fn layer_losses(layer: &Layer) -> Vec<String> {
         .collect();
     if !retyped.is_empty() {
         losses.push(format!(
-            "the schema cannot name the type of {} exactly: ptolemy's field types are string, integer, float, boolean, array and object, so {} declared as the nearest of those",
+            "the schema cannot name the type of {} exactly: ptolemy's field types are string, integer, float, boolean, array, object and date, so {} declared as the nearest of those",
             retyped.join(", "),
             if retyped.len() == 1 { "it is" } else { "they are" }
         ));
@@ -261,7 +266,7 @@ fn reprojection_losses(layer: &Layer) -> Vec<String> {
 // ─── Fields ─────────────────────────────────────────────────────────
 
 /// ptolemy's name for a column's own type on a dataset schema, and what
-/// calling it that drops. The same six names the gdb adapter maps onto,
+/// calling it that drops. The same seven names the gdb adapter maps onto,
 /// keyed by the REST API's `esriFieldType*` enumeration.
 pub fn schema_field_type(esri: &str) -> (&'static str, Option<String>) {
     match esri {
@@ -271,16 +276,11 @@ pub fn schema_field_type(esri: &str) -> (&'static str, Option<String>) {
         | "esriFieldTypeInteger"
         | "esriFieldTypeBigInteger" => ("integer", None),
         "esriFieldTypeSingle" | "esriFieldTypeDouble" => ("float", None),
-        "esriFieldTypeDate" => (
-            "string",
-            Some(
-                "a Date column, and ptolemy's schema field types are string, integer, float, boolean, array and object with nothing temporal among them, so it is declared a string and each value is rewritten from the service's epoch milliseconds into RFC 3339 text".to_string(),
-            ),
-        ),
+        "esriFieldTypeDate" => ("date", None),
         "esriFieldTypeDateOnly" | "esriFieldTypeTimeOnly" | "esriFieldTypeTimestampOffset" => (
             "string",
             Some(format!(
-                "a {} column, and ptolemy has nothing temporal among its field types, so it is declared a string and only the format of the text says what it is",
+                "a {} column, which ptolemy's date type cannot hold as it is, so it is declared a string and only the format of the text says what it is",
                 esri.strip_prefix("esriFieldType").unwrap_or(esri)
             )),
         ),
@@ -294,13 +294,14 @@ pub fn schema_field_type(esri: &str) -> (&'static str, Option<String>) {
         "esriFieldTypeXML" => (
             "string",
             Some(
-                "an XML column, which ptolemy has no narrower type for, so it is declared a string".to_string(),
+                "an XML column, which ptolemy has no narrower type for, so it is declared a string"
+                    .to_string(),
             ),
         ),
         other => (
             "string",
             Some(format!(
-                "a {other} column, which is none of ptolemy's six schema field types, so it is declared a string"
+                "a {other} column, which is none of ptolemy's seven schema field types, so it is declared a string"
             )),
         ),
     }
@@ -315,10 +316,11 @@ pub fn domain_field_type(esri: &str) -> (&'static str, Option<String>) {
             ("integer", None)
         }
         "esriFieldTypeSingle" | "esriFieldTypeDouble" => ("float", None),
+        "esriFieldTypeDate" => ("date", None),
         other => (
             "string",
             Some(format!(
-                "the domain constrains a {other} field, and ptolemy's domains are documented as constraining a string, an integer or a float, so it was recorded as a string"
+                "the domain constrains a {other} field, and ptolemy's domains constrain a string, an integer, a float or a date, so it was recorded as a string"
             )),
         ),
     }
@@ -377,7 +379,10 @@ pub fn domain_item(layer: &Layer, domain: &Domain, users: &[String]) -> Item {
         layer.name.clone(),
         ItemKind::AttributeSchema,
         domain_detail(domain, users),
-        verdict_for(Target::Ptolemy, domain_losses(users)),
+        match carried_domain(layer, domain) {
+            Ok(carried) => Verdict::with_losses(Target::Ptolemy, domain_losses(layer, &carried)),
+            Err(reason) => Verdict::unsupported(format!("ptolemy refuses the domain: {reason}")),
+        },
     )
 }
 
@@ -388,7 +393,7 @@ fn domain_detail(domain: &Domain, users: &[String]) -> String {
         DomainKind::Coded(values) => {
             let listed: Vec<String> = values
                 .iter()
-                .map(|(code, label)| format!("{code}={label}"))
+                .map(|(code, label)| format!("{}={label}", text(code)))
                 .collect();
             detail.push_str(&format!(", coded: {}", listed.join(", ")));
         }
@@ -406,20 +411,70 @@ fn domain_detail(domain: &Domain, users: &[String]) -> String {
     detail
 }
 
-fn domain_losses(users: &[String]) -> Vec<String> {
-    let bound: Vec<&str> = users
+fn domain_losses(layer: &Layer, domain: &NewDomain) -> Vec<String> {
+    let unbound: Vec<String> = layer
+        .fields
         .iter()
-        .filter(|user| !user.contains(" under subtype "))
-        .map(String::as_str)
+        .filter(|field| {
+            field
+                .domain
+                .as_ref()
+                .is_some_and(|held| held.name == domain.name)
+                && schema_field_type(&field.kind).0 != domain.field_type
+        })
+        .map(|field| format!("{}.{} ({})", layer.name, field.name, field.kind))
         .collect();
-    if bound.is_empty() {
+    if unbound.is_empty() {
         return Vec::new();
     }
     vec![format!(
-        "{} {} bound to this domain, and ptolemy binds a domain to a field only through a subtype's domain_assignments, so a binding outside a subtype has nowhere to go but the free-form JSON in dataset_schemas, which nothing reads",
-        bound.join(" and "),
-        if bound.len() == 1 { "is" } else { "are" }
+        "{} {} bound to this domain and {} declared another type in ptolemy, which binds a domain only to a field of its type, so the values there are not checked against it",
+        unbound.join(" and "),
+        if unbound.len() == 1 { "is" } else { "are" },
+        if unbound.len() == 1 { "is" } else { "are" }
     )]
+}
+
+pub fn domain_field_kind<'a>(layer: &'a Layer, domain: &Domain) -> &'a str {
+    let bound = layer.fields.iter().find(|field| {
+        field
+            .domain
+            .as_ref()
+            .is_some_and(|held| held.name == domain.name)
+    });
+    let assigned = || {
+        let (name, _) = layer
+            .subtypes
+            .iter()
+            .flat_map(|subtype| subtype.domains.iter())
+            .find(|(_, held)| held.name == domain.name)?;
+        layer.fields.iter().find(|field| field.name == *name)
+    };
+    bound
+        .or_else(assigned)
+        .map_or("esriFieldTypeString", |field| field.kind.as_str())
+}
+
+pub fn carried_domain(layer: &Layer, domain: &Domain) -> Result<NewDomain, String> {
+    let (field_type, _) = domain_field_type(domain_field_kind(layer, domain));
+    let name = domain.name.clone();
+    let carried = match &domain.kind {
+        DomainKind::Coded(values) => NewDomain::coded(name, field_type, values.iter().cloned()),
+        DomainKind::Range { min, max } if field_type == "date" => {
+            let bound = |millis: &Option<f64>| millis.and_then(|millis| date_text(millis as i64));
+            NewDomain::date_range(name, bound(min), bound(max))
+        }
+        DomainKind::Range { min, max } => NewDomain::range(name, field_type, *min, *max),
+    };
+    ptolemy_domain(&carried)?;
+    Ok(carried)
+}
+
+pub fn date_text(millis: i64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
+        .ok()?
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
 }
 
 // ─── Subtypes ───────────────────────────────────────────────────────
@@ -433,7 +488,7 @@ pub fn subtype_item(layer: &Layer) -> Option<Item> {
     let listed: Vec<String> = layer
         .subtypes
         .iter()
-        .map(|subtype| format!("{} {}", crate::service::text(&subtype.code), subtype.name))
+        .map(|subtype| format!("{} {}", text(&subtype.code), subtype.name))
         .collect();
     let mut detail = format!(
         "{} subtype{} on {}.{}: {}",
@@ -444,7 +499,7 @@ pub fn subtype_item(layer: &Layer) -> Option<Item> {
         listed.join(", ")
     );
     if let Some(default) = &layer.default_subtype_code {
-        detail.push_str(&format!(", default {}", crate::service::text(default)));
+        detail.push_str(&format!(", default {}", text(default)));
     }
 
     let mut losses = Vec::new();
@@ -464,7 +519,7 @@ pub fn subtype_item(layer: &Layer) -> Option<Item> {
         layer.name.clone(),
         ItemKind::AttributeSchema,
         detail,
-        verdict_for(Target::Ptolemy, losses),
+        Verdict::with_losses(Target::Ptolemy, losses),
     ))
 }
 
@@ -472,6 +527,83 @@ fn dedup(mut values: Vec<String>) -> Vec<String> {
     values.sort();
     values.dedup();
     values
+}
+
+// ─── Attribute and topology rules ───────────────────────────────────
+
+pub fn attribute_rules(service: &Service, layer: &Layer) -> Vec<JudgedAttributeRule> {
+    layer
+        .attribute_rules
+        .iter()
+        .map(|raw| {
+            let name = raw
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unnamed");
+            judge_attribute_rule(&layer.name, name, attribute_rule(raw), |class| {
+                let mut classes = service.layers.iter().filter(|held| held.queryable());
+                let by_id = classes.clone().find(|held| {
+                    held.catalog_id
+                        .as_deref()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(class))
+                });
+                let read = by_id.or_else(|| classes.find(|held| held.name == class))?;
+                Some(match read.id == layer.id {
+                    true => ClassRead::OwnClass,
+                    false => ClassRead::OtherClass(read.name.clone()),
+                })
+            })
+        })
+        .collect()
+}
+
+fn topology_item(service: &Service, topology: &Layer) -> Item {
+    let members: Vec<&str> = service
+        .layers
+        .iter()
+        .filter(|layer| topology.sub_layer_ids.contains(&layer.id))
+        .map(|layer| layer.name.as_str())
+        .collect();
+    let mut detail = "topology layer".to_string();
+    if !members.is_empty() {
+        detail.push_str(&format!(
+            " with the error layer{} {}",
+            plural(members.len()),
+            members.join(", ")
+        ));
+    }
+    Item::new(
+        topology.name.clone(),
+        ItemKind::DataModel,
+        detail,
+        Verdict::unsupported(
+            "the REST API documents no resource that lists a topology's rules, so verne can name the topology and not say which rules it has; extracting the file geodatabase behind the service carries them",
+        ),
+    )
+}
+
+fn hidden_rules_item(service: &Service) -> Option<Item> {
+    if service.format == MAP_SERVICE {
+        return Some(Item::new(
+            ROOT,
+            ItemKind::DataModel,
+            "attribute rules and topology rules",
+            Verdict::unsupported(
+                "a map service exposes neither attribute rules nor topology rules, so whether the data has any is unknown; its feature service or the geodatabase behind it can show them",
+            ),
+        ));
+    }
+    if service.supports_query_data_elements {
+        return None;
+    }
+    Some(Item::new(
+        ROOT,
+        ItemKind::AttributeSchema,
+        "attribute rules",
+        Verdict::unsupported(
+            "the service does not support queryDataElements, the only resource that lists attribute rules, so whether the data has any is unknown",
+        ),
+    ))
 }
 
 // ─── Relationships ──────────────────────────────────────────────────
@@ -526,7 +658,7 @@ pub fn relationship_item(pairing: &Pairing<'_>) -> Item {
         ROOT,
         ItemKind::Relationship,
         relationship_detail(pairing),
-        verdict_for(Target::Ptolemy, relationship_losses(pairing)),
+        Verdict::with_losses(Target::Ptolemy, relationship_losses(pairing)),
     )
 }
 
@@ -605,7 +737,7 @@ pub fn attachment_item(layer: &Layer) -> Item {
         layer.name.clone(),
         ItemKind::EmbeddedResource,
         format!("attachments on {}", layer.name),
-        verdict_for(
+        Verdict::with_losses(
             Target::Ptolemy,
             vec![
                 "an attachment in ptolemy hangs off a feature on one branch, so it reaches the branch the load created and a second branch of the same dataset shows the feature without it".to_string(),

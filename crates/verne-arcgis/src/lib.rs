@@ -12,7 +12,7 @@
 //! where its reference can be declared at all. There is no GeoPackage on this
 //! path.
 
-use verne_core::{Item, Source, SourceDescription};
+use verne_core::{Item, RowCheckError, Source, SourceDescription};
 
 mod changes;
 mod client;
@@ -28,6 +28,9 @@ pub use extract::Extraction;
 pub use geometry::{EsriGeometry, Position};
 pub use portal::{PortalService, feature_services};
 pub use service::{Layer, Service};
+
+const FEATURE_SERVICE: &str = "ArcGIS Feature Service";
+const MAP_SERVICE: &str = "ArcGIS Map Service";
 
 /// The environment variables the tokens and secrets are read from, never
 /// arguments: an argument is in the process list of every other user on the
@@ -100,6 +103,8 @@ pub enum ArcgisError {
         "the service lists no layers and no tables; an empty inventory must not be mistaken for a clean source"
     )]
     NothingFound,
+    #[error("cannot check the extracted rows: {0}")]
+    Rows(#[from] RowCheckError),
     #[error("cannot write {path}: {source}")]
     Write {
         path: String,
@@ -189,17 +194,28 @@ impl ArcgisSource {
             }
             None => ids,
         };
-        let mut layers = Vec::new();
-        for id in ids {
+        let fetch_layer = |id: i64| -> Result<Layer, ArcgisError> {
             let route = format!("{url}/{id}");
             let raw = client::json(fetch.as_ref(), &route, &[])?;
-            let mut layer =
-                service::parse_layer(&raw).map_err(|message| ArcgisError::BadShape {
-                    route: route.clone(),
-                    message,
-                })?;
-            // a group or raster layer holds no rows to count, and a real
-            // MapServer refuses the question
+            service::parse_layer(&raw).map_err(|message| ArcgisError::BadShape { route, message })
+        };
+        let mut topology_layers = Vec::new();
+        for id in ids.iter().filter(|id| head.topology_layer_ids.contains(id)) {
+            topology_layers.push(fetch_layer(*id)?);
+        }
+        let topology_members: Vec<i64> = topology_layers
+            .iter()
+            .flat_map(|layer| layer.sub_layer_ids.clone())
+            .collect();
+        let mut layers = Vec::new();
+        for id in &ids {
+            let mut layer = match topology_layers.iter().position(|layer| layer.id == *id) {
+                Some(at) => topology_layers.swap_remove(at),
+                None => fetch_layer(*id)?,
+            };
+            layer.topology_member = topology_members.contains(&layer.id);
+            // a group, raster or topology layer holds no rows to count, and a
+            // real MapServer refuses the question
             if layer.queryable() {
                 layer.count = match count(fetch.as_ref(), &url, layer.id, gdb_version.as_deref()) {
                     Ok(counted) => counted,
@@ -210,6 +226,22 @@ impl ArcgisSource {
                 };
             }
             layers.push(layer);
+        }
+        if head.supports_query_data_elements {
+            let route = format!("{url}/queryDataElements");
+            let listed = format!(
+                "[{}]",
+                ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+            );
+            let raw = client::json(fetch.as_ref(), &route, &[("layers", listed)])?;
+            let elements = service::parse_data_elements(&raw)
+                .map_err(|message| ArcgisError::BadShape { route, message })?;
+            for element in elements {
+                if let Some(layer) = layers.iter_mut().find(|layer| layer.id == element.layer_id) {
+                    layer.catalog_id = element.catalog_id;
+                    layer.attribute_rules = element.attribute_rules;
+                }
+            }
         }
         if layers.is_empty() {
             return Err(ArcgisError::NothingFound);
@@ -225,6 +257,8 @@ impl ArcgisSource {
                 change_tracking: head.change_tracking,
                 change_generations: head.change_generations,
                 layer_server_gens: head.layer_server_gens,
+                supports_query_data_elements: head.supports_query_data_elements,
+                topology_layer_ids: head.topology_layer_ids,
                 layers,
             },
             fetch,
@@ -278,8 +312,8 @@ fn normalize(url: &str) -> Result<(String, &'static str, Option<i64>), ArcgisErr
         _ => (trimmed, None),
     };
     let format = match root.rsplit('/').next() {
-        Some("FeatureServer") => "ArcGIS Feature Service",
-        Some("MapServer") => "ArcGIS Map Service",
+        Some("FeatureServer") => FEATURE_SERVICE,
+        Some("MapServer") => MAP_SERVICE,
         _ => {
             return Err(ArcgisError::BadUrl(
                 url.to_string(),
@@ -301,10 +335,13 @@ impl Source for ArcgisSource {
         let mut tables = 0;
         let mut groups = 0;
         let mut rasters = 0;
+        let mut topologies = 0;
         for layer in &self.service.layers {
             match (layer.kind.as_deref(), &layer.geometry_type) {
                 (Some("Group Layer"), _) => groups += 1,
                 (Some("Raster Layer"), _) => rasters += 1,
+                (Some("Topology Layer"), _) => topologies += 1,
+                _ if layer.topology_member => {}
                 (_, Some(_)) => layers += 1,
                 (_, None) => tables += 1,
             }
@@ -324,6 +361,12 @@ impl Source for ArcgisSource {
             detail.push_str(&format!(
                 ", {rasters} raster layer{}",
                 if rasters == 1 { "" } else { "s" }
+            ));
+        }
+        if topologies > 0 {
+            detail.push_str(&format!(
+                ", {topologies} topology layer{}",
+                if topologies == 1 { "" } else { "s" }
             ));
         }
         if let Some(version) = &self.service.gdb_version {

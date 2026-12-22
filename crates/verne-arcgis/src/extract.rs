@@ -18,9 +18,10 @@ use std::path::{Path, PathBuf};
 
 use verne_core::{
     ATTACHMENTS_DIR, AttachmentOp, DatasetPlan, DeleteAttachment, DeleteFeature, ExtractionLog,
-    FEATURES_DIR, FeatureOp, Item, ItemKind, MAX_FEATURE_BYTES, NewAttachment, NewDataset,
-    NewDomain, NewFeature, NewField, NewRelationship, NewSchema, NewSubtype, SIDECAR_FILE, Sidecar,
-    Source, UpdateFeature, dataset_file_name, fnv1a, safe_file_name,
+    FEATURES_DIR, FeatureOp, Item, ItemKind, MAX_FEATURE_BYTES, NewAttachment, NewAttributeRule,
+    NewDataset, NewDomain, NewFeature, NewField, NewRelationship, NewSchema, NewSubtype, RowCheck,
+    SIDECAR_FILE, Sidecar, Source, UpdateFeature, check_rows, dataset_file_name, fnv1a,
+    safe_file_name,
 };
 
 use crate::changes::{
@@ -29,7 +30,7 @@ use crate::changes::{
 };
 use crate::client::{Fetch, attachment_file, json, json_post};
 use crate::geometry::{EMPTY_GEOMETRY, EsriGeometry, Position};
-use crate::service::{DomainKind, Layer, text};
+use crate::service::{Layer, text};
 use crate::verdict::{self, Pairing};
 use crate::{ArcgisError, ArcgisSource};
 
@@ -218,9 +219,10 @@ impl ArcgisSource {
         // one plan per planned layer, in layer order, so the two walk
         // together by index
         let mut datasets = dataset_plans(
+            service,
             &planned,
             operator,
-            previous.is_some(),
+            previous.as_ref(),
             &mut placed,
             &mut conversions,
         );
@@ -424,6 +426,18 @@ impl ArcgisSource {
             }
         }
 
+        // ptolemy checks a whole delta before its first commit
+        let check = match previous {
+            None => check_rows(directory, &datasets, &|dataset, _, feature| {
+                let plan = datasets.iter().find(|plan| plan.dataset.name == dataset)?;
+                feature
+                    .properties
+                    .get(plan.object_id_field.as_ref()?)?
+                    .as_i64()
+            })?,
+            Some(_) => RowCheck::default(),
+        };
+
         let mut log = ExtractionLog::new(operator);
         // walked in report order, so the log reads down the same list the
         // markdown report does
@@ -455,6 +469,8 @@ impl ArcgisSource {
                 ),
             }
         }
+
+        check.log(&mut log);
 
         // the cursor this extraction can be continued from: what the service
         // published at a full read, or what the change file's window ended at
@@ -499,6 +515,8 @@ impl ArcgisSource {
             relationships,
             attachments,
             log,
+            topology_rules: Vec::new(),
+            breaking_rows: check.breaking_rows,
         };
         let sidecar_path = directory.join(SIDECAR_FILE);
         std::fs::write(&sidecar_path, sidecar.to_json() + "\n").map_err(|source| {
@@ -588,7 +606,7 @@ fn left_behind(kind: ItemKind) -> &'static str {
             "verne does not fetch or open the raster, so it is named in the report and nothing was extracted"
         }
         _ => {
-            "this extraction writes datasets, domains, subtypes, relationship classes, features and attachments, and nothing else"
+            "this extraction writes datasets, domains, subtypes, relationship classes, attribute rules, features and attachments, and nothing else"
         }
     }
 }
@@ -597,17 +615,19 @@ fn left_behind(kind: ItemKind) -> &'static str {
 
 /// One plan per planned layer, in layer order.
 ///
-/// `incremental` decides what happens to the drawing info: a delta commits
+/// `previous` decides what happens to the drawing info and the attribute rules: a delta commits
 /// feature operations and creates nothing, so the style the full extraction
 /// loaded stands and this does not carry it again. Carrying it would put a
 /// document in the sidecar that no load reads.
 fn dataset_plans(
+    service: &crate::Service,
     planned: &[&Layer],
     operator: &str,
-    incremental: bool,
+    previous: Option<&Previous>,
     placed: &mut Vec<(Item, Placed)>,
     conversions: &mut Vec<Conversion>,
 ) -> Vec<DatasetPlan> {
+    let incremental = previous.is_some();
     let mut plans: Vec<DatasetPlan> = Vec::new();
     for layer in planned.iter().copied() {
         // two layers may share a name across the layer and table lists, and
@@ -653,7 +673,7 @@ fn dataset_plans(
             ));
         }
         let domains = domains_of(layer, conversions);
-        let subtypes = subtypes_of(layer, conversions);
+        let subtypes = subtypes_of(layer, &domains, conversions);
         if let Some(item) = verdict::subtype_item(layer) {
             let destination = if subtypes.is_empty() {
                 Placed::Left(
@@ -670,6 +690,19 @@ fn dataset_plans(
                 Placed::At(format!("domains of {name}")),
             ));
         }
+        let loaded = previous.map(|held| {
+            held.sidecar
+                .dataset(&name)
+                .map(|plan| plan.attribute_rules.as_slice())
+                .unwrap_or_default()
+        });
+        let attribute_rules =
+            attribute_rules_of(service, layer, &name, loaded, placed, conversions);
+        let (native_srid, native_crs_wkt) = match original_ref(layer) {
+            None => (None, None),
+            Some(OriginalRef::Code(code)) => (Some(code), None),
+            Some(OriginalRef::Wkt(wkt)) => (None, Some(wkt)),
+        };
         plans.push(DatasetPlan {
             source_table: layer.name.clone(),
             layer: None,
@@ -681,13 +714,65 @@ fn dataset_plans(
                 srid: PTOLEMY_SRID,
                 geometry_type: geometry_type.to_string(),
                 created_by: operator.to_string(),
+                native_srid,
+                native_crs_wkt,
+                source_catalog_id: layer.catalog_id.clone(),
             },
-            schema: columns_of(layer, conversions),
+            schema: columns_of(layer, &domains, conversions),
             domains,
             subtypes,
+            attribute_rules,
         });
     }
     plans
+}
+
+fn attribute_rules_of(
+    service: &crate::Service,
+    layer: &Layer,
+    dataset: &str,
+    loaded: Option<&[NewAttributeRule]>,
+    placed: &mut Vec<(Item, Placed)>,
+    conversions: &mut Vec<Conversion>,
+) -> Vec<NewAttributeRule> {
+    let mut carried = Vec::new();
+    for judged in verdict::attribute_rules(service, layer) {
+        let Some(rule) = judged.carried else {
+            continue;
+        };
+        let destination = match loaded {
+            None => Placed::At(format!("attribute rules of {dataset}")),
+            Some(loaded) if loaded.contains(&rule) => Placed::Left(
+                "the rule was created when the full extraction was loaded, and a delta does not repeat it".into(),
+            ),
+            Some(_) => Placed::Left(
+                "the rule was added or changed in ArcGIS after the full extraction, and a delta carries no rule, so ptolemy still runs the rules of the full extraction; change it there, or extract and load again in full".into(),
+            ),
+        };
+        placed.push((judged.item, destination));
+        carried.push(rule);
+    }
+    let Some(loaded) = loaded else {
+        return carried;
+    };
+    for rule in loaded {
+        let still_there = layer.attribute_rules.iter().any(|raw| {
+            raw.get("name").and_then(serde_json::Value::as_str) == Some(rule.name.as_str())
+        });
+        if !still_there {
+            conversions.push(Conversion {
+                location: layer.name.clone(),
+                kind: ItemKind::AttributeSchema,
+                detail: format!("attribute rule \"{}\", removed in ArcGIS", rule.name),
+                destination: None,
+                losses: vec![
+                    "a delta removes no rule, so ptolemy still runs it until someone deletes it there".into(),
+                ],
+            });
+        }
+    }
+    // the rules ptolemy holds, so the next delta is compared with those
+    loaded.to_vec()
 }
 
 /// ptolemy's name for a layer's geometry, and what calling it that drops.
@@ -725,7 +810,11 @@ fn ptolemy_geometry(layer: &Layer) -> (&'static str, Vec<String>) {
 
 /// The layer's columns as ptolemy's dataset schema holds them. This is where
 /// a field alias lands, and storing it is the whole of what happens to it.
-fn columns_of(layer: &Layer, conversions: &mut Vec<Conversion>) -> NewSchema {
+fn columns_of(
+    layer: &Layer,
+    domains: &[NewDomain],
+    conversions: &mut Vec<Conversion>,
+) -> NewSchema {
     let mut fields = Vec::new();
     let mut retyped = Vec::new();
     for field in &layer.fields {
@@ -741,6 +830,15 @@ fn columns_of(layer: &Layer, conversions: &mut Vec<Conversion>) -> NewSchema {
             field_type: field_type.to_string(),
             required: !field.nullable,
             alias: field.alias.clone(),
+            domain: field
+                .domain
+                .as_ref()
+                .map(|domain| domain.name.clone())
+                .filter(|name| {
+                    domains
+                        .iter()
+                        .any(|domain| domain.name == *name && domain.field_type == field_type)
+                }),
         });
     }
     if !retyped.is_empty() {
@@ -763,38 +861,13 @@ fn columns_of(layer: &Layer, conversions: &mut Vec<Conversion>) -> NewSchema {
 fn domains_of(layer: &Layer, conversions: &mut Vec<Conversion>) -> Vec<NewDomain> {
     let mut out: Vec<NewDomain> = Vec::new();
     for (domain, _) in verdict::layer_domains(layer) {
-        if out.iter().any(|held| held.name == domain.name) {
+        // the domain's own row says why ptolemy refuses it
+        let Ok(carried) = verdict::carried_domain(layer, &domain) else {
             continue;
-        }
-        // the domain rides on a field, and the field's own type is what
-        // ptolemy's domain declares
-        let field_kind = layer
-            .fields
-            .iter()
-            .find(|field| {
-                field
-                    .domain
-                    .as_ref()
-                    .is_some_and(|held| held.name == domain.name)
-            })
-            .map(|field| field.kind.as_str())
-            .or_else(|| {
-                layer
-                    .subtypes
-                    .iter()
-                    .flat_map(|subtype| subtype.domains.iter())
-                    .find(|(_, held)| held.name == domain.name)
-                    .and_then(|(field, _)| {
-                        layer
-                            .fields
-                            .iter()
-                            .find(|held| held.name == *field)
-                            .map(|held| held.kind.as_str())
-                    })
-            })
-            .unwrap_or("esriFieldTypeString");
-        let (field_type, retyped) = verdict::domain_field_type(field_kind);
-        if let Some(loss) = retyped {
+        };
+        if let (field_type, Some(loss)) =
+            verdict::domain_field_type(verdict::domain_field_kind(layer, &domain))
+        {
             conversions.push(Conversion {
                 location: domain.name.clone(),
                 kind: ItemKind::AttributeSchema,
@@ -803,23 +876,27 @@ fn domains_of(layer: &Layer, conversions: &mut Vec<Conversion>) -> Vec<NewDomain
                 losses: vec![loss],
             });
         }
-        out.push(match &domain.kind {
-            DomainKind::Coded(values) => NewDomain::coded(
-                domain.name.clone(),
-                field_type,
-                values
-                    .iter()
-                    .map(|(code, label)| (code.clone(), label.clone())),
-            ),
-            DomainKind::Range { min, max } => {
-                NewDomain::range(domain.name.clone(), field_type, *min, *max)
-            }
-        });
+        out.push(carried);
     }
     out
 }
 
-fn subtypes_of(layer: &Layer, conversions: &mut Vec<Conversion>) -> Vec<NewSubtype> {
+fn default_value(layer: &Layer, name: &str, value: &serde_json::Value) -> serde_json::Value {
+    let is_date = layer
+        .fields
+        .iter()
+        .any(|field| field.name == name && field.kind == "esriFieldTypeDate");
+    match value.as_i64().filter(|_| is_date) {
+        Some(millis) => serde_json::Value::from(verdict::date_text(millis)),
+        None => value.clone(),
+    }
+}
+
+fn subtypes_of(
+    layer: &Layer,
+    domains: &[NewDomain],
+    conversions: &mut Vec<Conversion>,
+) -> Vec<NewSubtype> {
     let Some(field) = &layer.subtype_field else {
         return Vec::new();
     };
@@ -857,10 +934,15 @@ fn subtypes_of(layer: &Layer, conversions: &mut Vec<Conversion>) -> Vec<NewSubty
                 .as_ref()
                 .and_then(serde_json::Value::as_i64)
                 == Some(i64::from(code)),
-            default_values: subtype.default_values.clone(),
+            default_values: subtype
+                .default_values
+                .iter()
+                .map(|(name, value)| (name.clone(), default_value(layer, name, value)))
+                .collect(),
             domain_assignments: subtype
                 .domains
                 .iter()
+                .filter(|(_, domain)| domains.iter().any(|held| held.name == domain.name))
                 .map(|(field, domain)| (field.clone(), domain.name.clone()))
                 .collect(),
         });
@@ -1795,7 +1877,7 @@ fn of_rows(some: usize, all: usize) -> String {
 /// A value that will not fit the declared type is left out rather than sent
 /// as something else: ptolemy validates a commit against the schema. The one
 /// rewrite is a Date, which arrives as epoch milliseconds and is written as
-/// the RFC 3339 text the schema's string column expects.
+/// the RFC 3339 text ptolemy's date type is.
 fn json_value(
     attributes: &serde_json::Map<String, serde_json::Value>,
     name: &str,
@@ -1803,25 +1885,18 @@ fn json_value(
     declared: &str,
 ) -> Option<serde_json::Value> {
     let value = attributes.get(name)?;
+    // arcade in ptolemy raises on a property the feature does not have
     if value.is_null() {
-        return None;
+        return Some(serde_json::Value::Null);
     }
     let value = match (esri, value) {
         ("esriFieldTypeDate", serde_json::Value::Number(number)) => {
-            let millis = number.as_i64()?;
-            let instant =
-                time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
-                    .ok()?;
-            serde_json::Value::String(
-                instant
-                    .format(&time::format_description::well_known::Rfc3339)
-                    .ok()?,
-            )
+            serde_json::Value::String(verdict::date_text(number.as_i64()?)?)
         }
         _ => value.clone(),
     };
     let fits = match declared {
-        "string" => value.is_string(),
+        "string" | "date" => value.is_string(),
         "integer" => value.is_i64() || value.is_u64(),
         "float" => value.is_number(),
         _ => false,

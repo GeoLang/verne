@@ -294,6 +294,14 @@ fn a_raster_layer_is_a_raster_overlay_row_to_terrano_and_no_dataset() {
 }
 
 #[test]
+fn a_map_service_says_it_exposes_no_rules() {
+    let items = inventory();
+    let rules = only(&items, ItemKind::DataModel);
+    assert_eq!(rules.detail, "attribute rules and topology rules");
+    assert_eq!(rules.verdict.outcome(), Outcome::Unsupported);
+}
+
+#[test]
 fn versioned_data_behind_one_layer_makes_the_versioning_row_unsupported() {
     let items = inventory();
     let versioning = only(&items, ItemKind::Temporal);

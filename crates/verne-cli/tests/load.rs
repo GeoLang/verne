@@ -1,0 +1,119 @@
+#[path = "../../verne-load/tests/mock/mod.rs"]
+mod mock;
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use mock::{Broken, DELTA_TOKEN, EDITOR_TOKEN, FoundBy, Ptolemy, with_rules};
+use verne_core::sidecar::{Action, SIDECAR_FILE, Sidecar};
+
+const PIPE: &str = "00000000-0000-7000-8000-000000000001";
+
+fn write_extraction(directory: &Path, incremental: bool) {
+    let sidecar = serde_json::json!({
+        "source": { "format": "Esri file geodatabase", "location": "water.gdb", "detail": null },
+        "incremental": incremental,
+        "datasets": [{
+            "source_table": "pipes",
+            "features": "pipes.ndjson",
+            "object_id_field": "objectid",
+            "dataset": {
+                "name": "pipes",
+                "srid": 4326,
+                "geometry_type": "linestring",
+                "created_by": "verne-cli test"
+            },
+            "schema": { "fields": [] },
+            "domains": [],
+            "subtypes": []
+        }],
+        "relationships": [],
+        "topology_rules": [{
+            "topology": "Water_Topology",
+            "rule": "lines_must_not_have_dangles",
+            "dataset": "pipes",
+            "tolerance": 0.001,
+            "tolerance_srid": 26919
+        }],
+        "log": { "operator": "verne-cli test", "extracted_at": "2026-12-22T00:00:00Z", "entries": [] }
+    });
+    std::fs::write(directory.join(SIDECAR_FILE), sidecar.to_string()).expect("the sidecar");
+    let feature = serde_json::json!({
+        "type": "insert",
+        "feature_id": PIPE,
+        "geometry_wkb_hex": "010700000000000000",
+        "properties": { "objectid": 7 }
+    });
+    std::fs::write(directory.join("pipes.ndjson"), feature.to_string()).expect("the features");
+}
+
+fn verne_load(directory: &Path, ptolemy: &Ptolemy, token: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_verne"))
+        .arg("load")
+        .arg(directory)
+        .args(["--ptolemy", &ptolemy.url])
+        .env("VERNE_PTOLEMY_TOKEN", token)
+        .output()
+        .expect("verne runs")
+}
+
+fn logged_reason(directory: &Path) -> String {
+    let text = std::fs::read_to_string(directory.join(SIDECAR_FILE)).expect("the sidecar");
+    let sidecar = Sidecar::from_json(&text).expect("the sidecar parses");
+    let [entry] = sidecar.log.entries.as_slice() else {
+        panic!("{:#?}", sidecar.log.entries);
+    };
+    let Action::Skipped { reason } = &entry.action else {
+        panic!("{entry:#?}");
+    };
+    reason.clone()
+}
+
+const VIOLATION: &str =
+    "object 7, feature 00000000-0000-7000-8000-000000000001: has a dangling end";
+
+fn dangling_pipe(found_by: FoundBy) -> Vec<Broken> {
+    vec![Broken {
+        dataset: "pipes",
+        rule: "lines_must_not_have_dangles",
+        feature_id: PIPE,
+        message: "has a dangling end",
+        found_by,
+    }]
+}
+
+#[test]
+fn a_dropped_topology_rule_is_printed_and_added_to_the_extraction_log() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    write_extraction(directory.path(), false);
+    let ptolemy = with_rules(
+        &[],
+        Vec::new(),
+        dangling_pipe(FoundBy::TopologyRuleOfSubtype(None)),
+    );
+
+    let output = verne_load(directory.path(), &ptolemy, EDITOR_TOKEN);
+
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(printed.contains("was not carried"), "{printed}");
+    assert!(printed.contains(VIOLATION), "{printed}");
+    let reason = logged_reason(directory.path());
+    assert!(reason.contains("not carried"), "{reason}");
+    assert!(reason.contains(VIOLATION), "{reason}");
+}
+
+#[test]
+fn a_refused_delta_is_printed_and_added_to_the_extraction_log() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    write_extraction(directory.path(), true);
+    let ptolemy = with_rules(&["pipes"], Vec::new(), dangling_pipe(FoundBy::EveryCheck));
+
+    let output = verne_load(directory.path(), &ptolemy, DELTA_TOKEN);
+
+    let printed = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(printed.contains(VIOLATION), "{printed}");
+    assert!(logged_reason(directory.path()).contains(VIOLATION));
+    assert!(ptolemy.matching("POST", "/commit").is_empty());
+}

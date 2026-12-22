@@ -174,8 +174,8 @@ fn a_coded_domain_carries_its_values_and_names_its_binding() {
         Some("ptolemy")
     );
     let shortfall = coded.verdict.shortfall();
-    // the values themselves go across; the binding and the description do not
-    assert!(shortfall.contains("domain_assignments"), "{shortfall}");
+    // the values and the binding go across, and the description does not
+    assert!(!shortfall.contains("bound to this domain"), "{shortfall}");
     assert!(shortfall.contains("well status"), "{shortfall}");
 }
 
@@ -232,7 +232,7 @@ fn subtypes_come_through_the_definition_xml() {
 
     let subtypes = only_matching(&items, ItemKind::AttributeSchema, "subtypes on");
     assert!(
-        subtypes.detail.contains("2 subtypes on wells.status"),
+        subtypes.detail.contains("2 subtypes on wells.well_type"),
         "{}",
         subtypes.detail
     );
@@ -340,9 +340,9 @@ fn an_item_geoplumb_cannot_read_is_named_and_nothing_more() {
     let dir = tempfile::tempdir().expect("tempdir");
     let items = inventory(&fixture(dir.path()));
 
-    let topology = only_matching(&items, ItemKind::DataModel, "DETopology");
-    assert_eq!(topology.location, "Water_Topology");
-    assert_eq!(topology.verdict.outcome(), Outcome::Unsupported);
+    let network = only_matching(&items, ItemKind::DataModel, "DEUtilityNetwork");
+    assert_eq!(network.location, "Water_Network");
+    assert_eq!(network.verdict.outcome(), Outcome::Unsupported);
 
     // a domain is read by geoplumb, so it is not an item verne failed on
     assert!(
@@ -371,5 +371,106 @@ fn versioning_does_not_arise_for_a_file_geodatabase() {
         report.summary.sentence().contains("1 not applicable"),
         "{}",
         report.summary.sentence()
+    );
+}
+
+#[test]
+fn each_attribute_rule_is_a_row_with_what_ptolemy_makes_of_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let items = inventory(&fixture(dir.path()));
+    let rule = |name: &str| {
+        only_matching(
+            &items,
+            ItemKind::AttributeSchema,
+            &format!("rule \"{name}\""),
+        )
+    };
+
+    let limit = rule("Depth limit");
+    assert_eq!(limit.location, "wells");
+    assert_eq!(limit.verdict.outcome(), Outcome::Faithful);
+    assert!(
+        limit.detail.contains("constraint on insert, update"),
+        "{}",
+        limit.detail
+    );
+    assert!(rule("Switched off").detail.contains("disabled"));
+
+    let names = rule("Upper names").verdict.shortfall();
+    assert_eq!(rule("Upper names").verdict.outcome(), Outcome::Approximated);
+    assert!(names.contains("tags (names)"), "{names}");
+    assert!(names.contains("client"), "{names}");
+
+    let pads = rule("Pads around");
+    assert!(
+        pads.detail
+            .contains("reads pads, so loading it needs `verne load --project`"),
+        "{}",
+        pads.detail
+    );
+
+    for (name, reason) in [
+        ("Next number", "NextSequenceValue"),
+        ("Unreadable", "IsEnabled is \"maybe\""),
+    ] {
+        let row = rule(name);
+        assert_eq!(row.verdict.outcome(), Outcome::Unsupported, "{name}");
+        assert!(
+            row.verdict.shortfall().contains(reason),
+            "{}",
+            row.verdict.shortfall()
+        );
+    }
+}
+
+#[test]
+fn a_topology_has_a_row_and_each_of_its_rules_has_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let items = inventory(&fixture(dir.path()));
+
+    let topology = only_matching(&items, ItemKind::DataModel, "topology over");
+    assert_eq!(topology.location, "Water_Topology");
+    assert!(
+        topology
+            .detail
+            .contains("over pads, pipes, cluster tolerance 0.001, 5 rules"),
+        "{}",
+        topology.detail
+    );
+    assert_eq!(topology.verdict.outcome(), Outcome::Approximated);
+
+    let row = |needle: &str| only_matching(&items, ItemKind::DataModel, needle);
+    assert_eq!(
+        row("Must Not Overlap on pads").verdict.outcome(),
+        Outcome::Faithful
+    );
+    assert_eq!(
+        row("Endpoint Must Be Covered By on pipes with wells")
+            .verdict
+            .outcome(),
+        Outcome::Faithful
+    );
+    let dangles = row("Must Not Have Dangles on pipes");
+    assert_eq!(dangles.verdict.outcome(), Outcome::Unsupported);
+    assert!(
+        dangles
+            .verdict
+            .shortfall()
+            .contains("1 error and 1 exception"),
+        "{}",
+        dangles.verdict.shortfall()
+    );
+    assert_eq!(
+        row("Must Not Overlap (Line) on pipes").verdict.shortfall(),
+        "Must Not Overlap (Line) has no check in ptolemy"
+    );
+
+    // GDAL wrote well_labels with the class id of other classes
+    let gaps = row("Must Not Have Gaps").verdict.shortfall();
+    assert!(gaps.contains("cannot tell which one"), "{gaps}");
+
+    assert!(
+        !items.iter().any(|item| item.location.starts_with("T_1_")),
+        "{items:#?}"
     );
 }

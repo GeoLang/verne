@@ -4,8 +4,36 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- 2026-12-22: geodatabase and feature service attribute rules, and geodatabase
+  topology rules, are read, reported one by one and written to the sidecar.
+- 2026-12-22: a full extraction checks every row against ptolemy's column types,
+  domains, subtypes and constraint rules and lists the rows ptolemy would refuse
+  in `breaking_rows`.
+- 2026-12-22: a column names the domain bound to it, so ptolemy checks it without
+  a subtype.
+- 2026-12-22: `verne load` creates attribute rules and topology rules, after the
+  features. It fails before its first request when the extraction lists rows that
+  break a rule. A topology rule that fails ptolemy's check is left out, printed
+  and logged. `--project` attaches the datasets to a ptolemy project, which rules
+  that read another dataset need. A delta is checked whole before its first commit
+  and needs a tool token with the `ptolemy:arcgis-delta` scope.
+
+### Changed
+
+- 2026-12-22: date and time columns are `date` in ptolemy, not `string`, and a null
+  attribute is written as a null.
+
 ### Fixed
 
+- 2026-12-22: the codes of an integer or float domain are JSON numbers and a date
+  range domain has date bounds. Ptolemy refused both domains, so the load stopped.
+- 2026-12-22: `&`, `<`, `>` and quotes in subtype names and other values of a
+  geodatabase definition are kept. They were dropped with the spaces beside them.
+- 2026-12-22: a class with a compound reference that has an EPSG code of its own
+  carries its original with the full WKT. It was sent as the code of the
+  horizontal part, without the vertical reference.
 - 2026-12-17: an attachment request answered with an ArcGIS error in an HTTP 200,
   as when the token expires, is left out and counted. The error was saved as the
   photo and uploaded by `load`. An answer of another size than the service lists

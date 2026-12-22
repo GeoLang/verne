@@ -198,6 +198,9 @@ fn a_sidecar() -> Sidecar {
                 srid: 4326,
                 geometry_type: "point".into(),
                 created_by: "operator@example.test".into(),
+                native_srid: None,
+                native_crs_wkt: None,
+                source_catalog_id: None,
             },
             schema: NewSchema {
                 fields: vec![
@@ -206,12 +209,14 @@ fn a_sidecar() -> Sidecar {
                         field_type: "string".into(),
                         required: false,
                         alias: Some("Well name".into()),
+                        domain: None,
                     },
                     NewField {
                         name: "depth".into(),
                         field_type: "integer".into(),
                         required: true,
                         alias: None,
+                        domain: None,
                     },
                 ],
             },
@@ -228,6 +233,7 @@ fn a_sidecar() -> Sidecar {
                 default_values: defaults,
                 domain_assignments: assignments,
             }],
+            attribute_rules: Vec::new(),
         }],
         relationships: vec![NewRelationship {
             name: "wells_inspections".into(),
@@ -250,6 +256,8 @@ fn a_sidecar() -> Sidecar {
             global_id: None,
         })],
         log,
+        topology_rules: Vec::new(),
+        breaking_rows: Vec::new(),
     }
 }
 
@@ -313,6 +321,7 @@ fn a_field_serialises_as_ptolemys_field_def() {
         field_type: "string".into(),
         required: false,
         alias: Some("Construction Material".into()),
+        domain: None,
     };
     let json = serde_json::to_value(&field).expect("serialises");
 
@@ -331,6 +340,7 @@ fn a_field_without_an_alias_carries_no_alias_key() {
         field_type: "integer".into(),
         required: true,
         alias: None,
+        domain: None,
     };
     let json = serde_json::to_value(&field).expect("serialises");
 
@@ -348,6 +358,7 @@ fn a_schema_serialises_as_the_request_body_ptolemy_takes() {
             field_type: "integer".into(),
             required: false,
             alias: None,
+            domain: None,
         }],
     };
     let json = serde_json::to_value(&schema).expect("serialises");

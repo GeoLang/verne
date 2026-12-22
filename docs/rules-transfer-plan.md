@@ -29,7 +29,7 @@ no recorded error or exception for it, as under Topology rules below:
 | `esriTRTLineNoSelfIntersect` | 40 | Must Not Self-Intersect | yes |
 | `esriTRTLineNoDangles` | 21 | Must Not Have Dangles | yes |
 | `esriTRTLineEndpointCoveredByPoint` | 42 | Endpoint Must Be Covered By | yes |
-| the other 20 in `esriTopologyRuleType` | | | no, report row |
+| every other rule in `esriTopologyRuleType` | | | no, report row |
 
 Constants and values are from the ArcObjects `esriTopologyRuleType` reference
 (https://desktop.arcgis.com/en/arcobjects/latest/net/esriTopologyRuleType.htm).
@@ -104,6 +104,12 @@ The string is the `UUID` column of the `GDB_Items` row for
 `Documentation` and not `UUID`, so geoplumb needs a `uuid` field before a
 reference can be resolved.
 
+The arcpy page also has `subtypeCodes`, a list, and says that `subtypeCode` is
+-1 for a rule on all subtypes or on several. Verne reads the codes under a
+`SubtypeCodes` element or a `subtypeCodes` property when there is one. No file
+or service that has it was found, so the element name is a guess from the arcpy
+name.
+
 A topology is a `GDB_Items` row of type
 `{767152D3-ED66-4325-8774-420D46674E07}` whose definition root is
 `DETopology`. Esri's `GdbExchange.xsd` (the 9.2 schema, copied in
@@ -141,7 +147,9 @@ A topology is a `GDB_Items` row of type
 
 `OriginClassID` and `DestinationClassID` equal the `DSID` element of the
 participating class's `DEFeatureClassInfo`: 16 in this file. `Definition`
-gets a `dsid` field so the scan can map class ids to tables.
+gets a `dsid` field so the scan can map class ids to tables. GDAL writes one `DSID`
+into several classes, so a rule whose class id belongs to more than one class
+is not carried.
 
 The topology's errors are four feature classes named
 `T_<TopologyID>_DirtyAreas`, `_PointErrors`, `_LineErrors` and `_PolyErrors`,
@@ -208,8 +216,17 @@ report has one unsupported row for both.
 | `ErrorMessage` | `errorMessage` | `error_message` |
 | `IsEnabled` | `isEnabled` | `enabled` |
 | `EvaluationOrder` | `evaluationOrder` | `execution_order` |
-| `SubtypeCode` | `subtypeCode` | none yet |
-| `Batch` | `batch` | none yet |
+| `SubtypeCode`, `SubtypeCodes` | `subtypeCode`, `subtypeCodes` | `subtype_codes`, null for -1 and no list |
+| `TriggeringFields` | `triggeringFields` | `triggering_fields` |
+| `UserEditable` | `userEditable` | `is_editable` |
+| `ErrorNumber` | `errorNumber` | `error_number`, null for -1 |
+| `Severity` | `severity` | `severity`, 1 to 5, null for -1 |
+| `Description` | `description` | `description` |
+| `Batch` | `batch` | `batch` |
+| `ExcludeFromClientEvaluation` | `excludeFromClientEvaluation` | none |
+| `Category` | `category` | none |
+| `Tags` | `tags` | none |
+| `CheckParameters` | `checkParameters` | none |
 
 A validation rule is sent with an empty `trigger_event`. Ptolemy runs it on
 demand, not on commits. A batch calculation rule, `Type`
@@ -218,17 +235,12 @@ unchanged, the batch flag, an empty `trigger_event`, its error message and
 its enabled flag. Ptolemy runs it on demand over existing rows, from its
 stage 5.
 
-`CreateRuleRequest` in `ptolemy-api/src/domains.rs` takes `name`,
-`rule_type`, `trigger_event`, `expression` and `error_message`.
-`migrations/012_domains_rules.sql` already has `field_name`, `enabled` and
-`execution_order` columns, and no route sets them. Verne needs the create
-route to take those three, a subtype code and a batch flag. These are Ptolemy changes,
-named here so the Ptolemy plan can include them.
-
-`ErrorNumber`, `Description`, `UserEditable`, `ExcludeFromClientEvaluation`,
-`Severity`, `Category`, `Tags`, `TriggeringFields` and
-`CheckParameters` have no Ptolemy column. A rule with a non-default value in
-any of them is approximated, and the row lists each one.
+`AttributeRuleDefinition` in `ptolemy-storage/src/attribute_rules.rs` is the
+create body. A rule that is excluded from client evaluation, or has a category,
+tags or check parameters, is approximated, and the row lists each one. A rule
+with none is `-1` in the category from a feature service and `2147483647` in a
+geodatabase, and a service sends its check parameters as a `PropertySet` with
+no items.
 
 A rule is not carried, with a row giving the reason, when:
 
@@ -238,7 +250,15 @@ A rule is not carried, with a row giving the reason, when:
 - `ReferencesExternalService` is true, or it reads `FeatureSetByPortalItem`,
 - a `FeatureSetByName` argument is not a string literal, or its literal
   matches no class the extraction writes,
-- `Type` is a value other than the three above.
+- `Type` is a value other than the three above,
+- it names `FeatureSetByRelationshipName`. Ptolemy joins on the origin's
+  `origin_primary_key`, which its create route leaves at the feature id, and
+  the loaded rows hold the origin's own key, so the rule would find no rows,
+- Ptolemy's create route would refuse it: a constraint or validation rule with
+  no error message, a batch constraint, or a rule that is neither batch nor
+  triggered,
+- it has no Arcade, which is how ArcGIS stores a Data Reviewer check, or verne
+  cannot read one of its values.
 
 The subset check runs at `verne inspect`, with no Ptolemy running, through
 Ptolemy's `ptolemy-arcade` crate. `verne-core` takes it as a git
@@ -263,7 +283,9 @@ appended, as `dataset_plans` in `crates/verne-arcgis/src/extract.rs` does
 for a repeated name, still resolves through its id.
 
 A FeatureSet query on another dataset reads that dataset's `main` branch,
-whatever branch the commit is on.
+whatever branch the commit is on. Ptolemy finds another dataset only in the
+rule dataset's project, so loading a rule that reads one needs
+`verne load --project`, and its report row says so.
 
 ### Topology rules
 
@@ -303,14 +325,26 @@ Creating a domain, subtype, attribute rule or topology rule in Ptolemy
 checks the rows already stored, and the create is refused with a list of
 the rows that break it. A commit that breaks one is refused the same way.
 
-Verne checks the source rows before the load writes anything. `verne
-extract` writes every row to `features/` as now, and checks each against its
-dataset's domains, its subtype's code and per-subtype domains, and each
-enabled constraint rule with an insert trigger. Constraint rules are
-evaluated through `ptolemy-arcade`. A FeatureSet query in such a rule reads
-the other dataset's extracted rows, which become that dataset's `main`.
-Domain and subtype checks come from the Ptolemy crate that holds Ptolemy's
-own row checks, so Verne's result matches the commit's.
+Verne checks the source rows before the load writes anything. A full `verne
+extract` writes every row to `features/` as now, then checks each with
+`DatasetWriteRules::check` from `ptolemy-core`, which is what a commit runs:
+the column types, the geometry type, the domains, the subtype code and the
+per-subtype domains. It then evaluates each enabled constraint rule through
+`ptolemy-arcade` the way Ptolemy's create route does over stored rows: as an
+update, or as an insert for a rule that is not triggered by updates. A rule
+triggered only by deletes checks no stored row.
+
+A FeatureSet in such a rule reads the other dataset's extracted rows, which
+become that dataset's `main`. Verne answers `First`, `Top`, `Count` and `for`
+loops over a whole FeatureSet. Geometry functions, `Filter`,
+`FilterBySubtypeCode`, `OrderBy`, `Distinct` and the statistics run as SQL in
+PostGIS. When a rule asks for one of those on any row, verne does not check its
+rows, the extraction log has a row that says why, and Ptolemy checks them when
+the load creates the rule.
+
+Null attributes are written as JSON nulls, since Arcade in Ptolemy raises on a
+property a feature does not have, and a missing one would get its subtype's
+default.
 
 Each breaking row goes into the report under the rule it breaks, with its
 object id and feature id, and into `Sidecar::breaking_rows`. No row is
@@ -333,8 +367,10 @@ dataset, its schema, its symbology, its domains, the `main` branch and the
 features. Subtypes follow in a second loop over all datasets, then
 relationship classes, then attachments. The new order:
 
-1. Per dataset: the dataset, schema, symbology, domains, subtypes and the
-   `main` branch. Subtypes move into this loop. A subtype names only
+1. Per dataset: the dataset, domains, schema, symbology, subtypes and the
+   `main` branch. The schema names the domain bound to each column, and Ptolemy
+   refuses a name with no domain, so the domains go first. Subtypes move into
+   this loop. A subtype names only
    domains of its own dataset, which `Loader::create_subtype` already looks
    up by `(dataset, domain)`, so nothing forces them to wait for other
    datasets.
@@ -384,7 +420,8 @@ it. This covers an edit ArcGIS saved with a topology error recorded.
 
 A rule added, changed or removed in the source after the full extraction is
 not carried, and the delta log has a row for it, as it has for relationship
-classes.
+classes. A delta's `attribute_rules` are the ones the full load created, so the
+next delta is compared with those.
 
 ## Fidelity report
 
@@ -443,14 +480,18 @@ patches.
   order of the sample above:
   - a calculation rule on `depth`, triggers insert and update, enabled,
   - a constraint rule with an `ErrorNumber` and an `ErrorMessage`, which
-    the `Alpha` row passes,
+    the `Alpha` row passes, its script with `<`, `&&`, quotes and line breaks,
   - a validation rule with `Batch` true and no triggers,
   - a batch calculation rule on `well_name`, `Batch` true and no triggers,
   - a calculation rule whose text reads `pads` through
     `FeatureSetByName($datastore, "<pads UUID>")`, the UUID read from the
     `pads` row,
   - a rule calling a function outside the subset,
-  - a disabled rule.
+  - a disabled rule,
+  - a constraint rule that counts `pads`, one that needs PostGIS, and one with
+    an unreadable `IsEnabled`.
+- `SUBTYPES` moves from the text column `status` to an integer column
+  `well_type`, since a subtype field is an integer in ArcGIS.
 - A second geodatabase, built by the same script with a flag, whose `wells`
   has a row with `depth` outside `depth_range` and a row that breaks the
   constraint rule, so a test can check that both are listed and that the
@@ -459,7 +500,8 @@ patches.
   has none and three carried rules are line rules.
 - `TOPOLOGY` becomes a full `DETopology` with the type GUID
   `{767152D3-ED66-4325-8774-420D46674E07}`, a `TopologyID` of 1,
-  `FeatureClassNames` naming `pads` and `pipes`, and rules whose
+  `FeatureClassNames` naming `pads` and `pipes`, a `DSID` of its own for each
+  class a rule names, and rules whose
   `OriginClassID` and `DestinationClassID` are those classes' `DSID`s:
   `esriTRTAreaNoOverlap` on `pads`, `esriTRTLineNoDangles` on `pipes`,
   `esriTRTLineEndpointCoveredByPoint` from `pipes` to `wells`, and
@@ -482,35 +524,35 @@ and against a real Ptolemy in `tests/live.rs` in the CI `live-load` job.
 
 ## Parts
 
-- [ ] geoplumb: `CatalogItem` reads the `GDB_Items` `UUID` column.
-- [ ] Geodatabase scan: `Definition` reads `DSID` and `AttributeRules`. A
+- [x] geoplumb: `CatalogItem` reads the `GDB_Items` `UUID` column.
+- [x] Geodatabase scan: `Definition` reads `DSID` and `AttributeRules`. A
       new `crates/verne-gdb/src/topology.rs` parses `DETopology` and counts
       error rows per rule and dirty areas. The scan maps class ids and
       catalogue UUIDs to tables and gives `T_<n>_*` error classes a role of
       their own.
-- [ ] Feature service scan: `supportsQueryDataElements`,
+- [x] Feature service scan: `supportsQueryDataElements`,
       `controllerDatasetLayers`, one `queryDataElements` request for every
       layer, and `catalogID` per layer. `Layer::queryable` is false for a
       topology layer and its sublayers.
-- [ ] Arcade check: `verne-core` depends on `ptolemy-arcade` and lists, per
+- [x] Arcade check: `verne-core` depends on `ptolemy-arcade` and lists, per
       rule, the functions outside the subset and the `FeatureSetByName`
       literals.
-- [ ] Breaking rows: the extract checks rows against domains, subtypes and
+- [x] Breaking rows: the extract checks rows against domains, subtypes and
       constraint rules and fills `Sidecar::breaking_rows`.
-- [ ] Verdicts, breaking rows and log rows in both adapters, as under
+- [x] Verdicts, breaking rows and log rows in both adapters, as under
       Fidelity report.
-- [ ] Sidecar: `NewDataset::source_catalog_id`, `NewAttributeRule`,
+- [x] Sidecar: `NewDataset::source_catalog_id`, `NewField::domain`,
+      `NewDomain::range_min_date` and `range_max_date`, `NewAttributeRule`,
       `DatasetPlan::attribute_rules`, `NewTopologyRule` with its tolerance
       and source CRS,
       `Sidecar::topology_rules`, `Sidecar::breaking_rows`.
-- [ ] Loader: fails before its first request on breaking rows, the
+- [x] Loader: fails before its first request on breaking rows, the
       order under Order of writes with the topology check before the
       features, the whole delta through the check-only route before its
       first batch, delta commits set the calculation flag, and failed
       checks added to the report.
-- [ ] Fixture and tests, as under Test fixtures.
-- [ ] A captured `queryDataElements` answer for a topology layer, then the
-      feature service topology parser, or a row in
-      `docs/reference.md` stating that the REST API does not expose topology
-      rules.
-- [ ] `docs/reference.md`.
+- [x] Fixture and tests, as under Test fixtures.
+- [x] A row in `docs/reference.md` stating that the REST API does not expose
+      topology rules. No service with a topology layer was found to capture a
+      `queryDataElements` answer from.
+- [x] `docs/reference.md`.

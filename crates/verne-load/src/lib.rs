@@ -3,30 +3,35 @@
 //! A thin client, on purpose. Every request body is a struct out of
 //! `verne_core::sidecar` serialised as it stands, so there is no place for the
 //! sidecar's shape and ptolemy's to drift apart without the compiler noticing.
-//! Four bodies are not. A subtype's `domain_assignments` and a relationship
-//! class's two sides name ptolemy rows by id, and no id exists until the load
-//! is running. An attachment's bytes are a file beside the sidecar, and the
-//! upload route wants them base64ed into the body. A dataset's drawing info is
-//! the source's own document, and ptolemy's symbol is free-form JSON, so it goes
-//! up wrapped in the tag that says what format it is in. Those are the only four
-//! places a body is built rather than sent, and they are named as such.
+//! Five bodies are not. A subtype's `domain_assignments`, a relationship class's
+//! two sides and a topology rule's datasets name ptolemy rows by id, and no id
+//! exists until the load is running. An attachment's bytes are a file beside the
+//! sidecar, and the upload route wants them base64ed into the body. A dataset's
+//! drawing info is the source's own document, and ptolemy's symbol is free-form
+//! JSON, so it goes up wrapped in the tag that says what format it is in. Those
+//! are the only five places a body is built rather than sent, and they are named
+//! as such.
 //!
 //! No GDAL: the sidecar is JSON, the features are JSON lines beside it, and the
 //! attachments are plain files. Loading needs nothing that read the source.
 //!
 //! # Order and authorisation
 //!
-//! Datasets first, then the schema, the symbology and the domains that hang off
-//! one, then the subtypes, then the relationship classes, which name two
-//! datasets and cannot be created before both exist. Each dataset also gets a
-//! branch, because a dataset with no branch cannot be committed to and its
-//! features have nowhere to go, and the attachments come last: each hangs off a
-//! feature on a branch.
+//! Datasets first, each with its domains, its schema, its symbology, its
+//! subtypes and a branch, because a dataset with no branch cannot be committed
+//! to and its features have nowhere to go. Then the topology check, the
+//! features, the relationship classes, which name two datasets, and the
+//! attachments, each of which hangs off a feature on a branch. The attribute
+//! rules and the topology rules come last: a calculation rule would recompute
+//! the values of every feature committed after it.
 //!
 //! ptolemy grants the creator of a dataset an admin row on it and enforces a
 //! write ladder on every mutating route thereafter, so the loader has to create
 //! the datasets itself: a loader pointed at somebody else's dataset would need
 //! a grant it has no way to mint.
+
+mod check;
+mod project;
 
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -34,10 +39,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
+use uuid::Uuid;
 use verne_core::sidecar::{
-    AttachmentOp, DatasetPlan, FeatureOp, MAX_FEATURE_BYTES, NewAttachment, NewRelationship,
-    NewSchema, NewSubtype, Sidecar,
+    AttachmentOp, BreakingRow, DatasetPlan, FeatureOp, MAX_FEATURE_BYTES, NewAttachment,
+    NewRelationship, NewSchema, NewSubtype, NewTopologyRule, Sidecar, TopologyRuleKind,
 };
+
+use check::row_lines;
+pub use check::{DroppedTopologyRule, log_refused_rows};
 
 /// Prefix every ptolemy route shares.
 const API: &str = "/api/v1";
@@ -114,10 +123,47 @@ pub enum LoadError {
     MissingDataset { name: String },
     #[error("the dataset {name} has no \"main\" branch, so the delta has nowhere to be committed")]
     MissingBranch { name: String },
+    #[error(
+        "the extraction has {} rows that break their dataset's rules, so nothing was sent to ptolemy. Fix them in ArcGIS and extract again:\n{}",
+        .0.len(),
+        row_lines(.0)
+    )]
+    BreakingRows(Vec<BreakingRow>),
+    #[error(
+        "ptolemy's check found {} violations, so no feature was committed:\n{}",
+        .0.len(),
+        row_lines(.0)
+    )]
+    CheckRefused(Vec<BreakingRow>),
+    #[error(
+        "ptolemy refused the delta's check with 403: {body}. A delta needs a tool token with the scopes ptolemy:read, ptolemy:write and ptolemy:arcgis-delta"
+    )]
+    MissingDeltaScope { body: String },
+    #[error(
+        "a rule of the topology {topology} names the dataset {dataset}, which the sidecar does not create"
+    )]
+    UnknownTopologyDataset { topology: String, dataset: String },
+    #[error("ptolemy's check answered a violation on the branch {0}, which the load did not send")]
+    UnknownCheckBranch(String),
+    #[error(
+        "the attribute rule \"{rule}\" of {dataset} is not Arcade ptolemy can parse: {message}"
+    )]
+    BadExpression {
+        dataset: String,
+        rule: String,
+        message: String,
+    },
+    #[error(
+        "these attribute rules read another dataset, which ptolemy allows only when both are in one project. Load with --project <uuid>, which attaches every dataset to that project and makes it private:\n{}",
+        .0.join("\n")
+    )]
+    RulesNeedProject(Vec<String>),
+    #[error("a delta creates no dataset, so it takes no --project")]
+    ProjectOnDelta,
 }
 
 /// What a load created, keyed by the names the sidecar used.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Loaded {
     /// Dataset name to the id ptolemy gave it.
     pub datasets: BTreeMap<String, String>,
@@ -144,6 +190,9 @@ pub struct Loaded {
     /// What the attachment operations came to, which is only interesting on a
     /// delta: a full load's are all uploads and are in `attachments`.
     pub attachment_ops: AttachmentOps,
+    pub attribute_rules: BTreeMap<(String, String), String>,
+    pub topology_rules: Vec<String>,
+    pub dropped_topology_rules: Vec<DroppedTopologyRule>,
 }
 
 /// What a sidecar's attachment operations came to.
@@ -171,7 +220,8 @@ impl Loaded {
     pub fn sentence(&self) -> String {
         format!(
             "{} datasets, {} schemas, {} domains, {} subtypes, {} relationship classes, \
-             {} symbology rules, {} features in {} commits, {} attachments.",
+             {} symbology rules, {} features in {} commits, {} attachments, \
+             {} attribute rules, {} topology rules.",
             self.datasets.len(),
             self.schemas.len(),
             self.domains.len(),
@@ -186,7 +236,9 @@ impl Loaded {
                 .values()
                 .map(|held| held.commits)
                 .sum::<usize>(),
-            self.attachments.len()
+            self.attachments.len(),
+            self.attribute_rules.len(),
+            self.topology_rules.len()
         )
     }
 
@@ -207,6 +259,7 @@ pub struct Loader {
     /// The base URL with no trailing slash, so a route can be appended as-is.
     base: String,
     token: String,
+    project: Option<Uuid>,
 }
 
 impl Loader {
@@ -229,7 +282,15 @@ impl Loader {
             client,
             base,
             token: token.to_string(),
+            project: None,
         })
+    }
+
+    pub fn into_project(self, project: Uuid) -> Self {
+        Loader {
+            project: Some(project),
+            ..self
+        }
     }
 
     /// Create everything in the sidecar, in the order ptolemy needs it.
@@ -241,18 +302,30 @@ impl Loader {
     /// created, and the error names the route that refused it. Undoing it is a
     /// matter for whoever holds the admin rows the load minted.
     pub fn load(&self, sidecar: &Sidecar, directory: &Path) -> Result<Loaded, LoadError> {
+        if !sidecar.breaking_rows.is_empty() {
+            return Err(LoadError::BreakingRows(sidecar.breaking_rows.clone()));
+        }
         if sidecar.incremental {
             return self.load_incremental(sidecar, directory);
+        }
+        let needing_project = project::rules_reading_other_datasets(sidecar)?;
+        if self.project.is_none() && !needing_project.is_empty() {
+            return Err(LoadError::RulesNeedProject(needing_project));
         }
         let mut loaded = Loaded::default();
         for plan in &sidecar.datasets {
             let id = self.create_dataset(plan)?;
+            if let Some(project_id) = self.project {
+                self.put(
+                    &format!("{API}/datasets/{id}/project"),
+                    &AttachProjectBody { project_id },
+                )?;
+            }
             loaded
                 .datasets
                 .insert(plan.dataset.name.clone(), id.clone());
-            // the schema is about the dataset itself and waits on nothing, so
-            // it goes on before the domains that hang off the same dataset,
-            // and before the features, which ptolemy validates against it
+            // ptolemy refuses a schema whose field names a domain the dataset does not have
+            self.create_domains(plan, &id, &mut loaded)?;
             if self.set_schema(&id, &plan.schema)? {
                 loaded
                     .schemas
@@ -261,7 +334,6 @@ impl Loader {
             if let Some(rule) = self.create_symbology(plan, &id)? {
                 loaded.symbology.insert(plan.dataset.name.clone(), rule);
             }
-            self.create_domains(plan, &id, &mut loaded)?;
             // ptolemy fills a new feature's default subtype only once the subtypes exist
             let mut subtypes: Vec<&NewSubtype> = plan.subtypes.iter().collect();
             // ptolemy refuses a dataset's first subtype unless it is the default
@@ -273,19 +345,25 @@ impl Loader {
                     .insert((plan.dataset.name.clone(), subtype.name.clone()), created);
             }
             let branch = self.create_branch(plan, &id)?;
-            loaded
-                .branches
-                .insert(plan.dataset.name.clone(), branch.clone());
-            let committed = self.commit_features(plan, &branch, directory)?;
-            if committed.features > 0 {
-                loaded.features.insert(plan.dataset.name.clone(), committed);
-            }
+            loaded.branches.insert(plan.dataset.name.clone(), branch);
+        }
+        let checked = self.check_topology_rules(sidecar, directory, &loaded)?;
+        for plan in &sidecar.datasets {
+            self.commit_features(plan, directory, CalculationRules::Run, &mut loaded)?;
         }
         for class in &sidecar.relationships {
             let id = self.create_relationship(class, &loaded)?;
             loaded.relationships.insert(class.name.clone(), id);
         }
         self.apply_attachments(sidecar, directory, &mut loaded)?;
+        for plan in &sidecar.datasets {
+            self.create_attribute_rules(plan, &mut loaded)?;
+        }
+        for rule in checked.passed {
+            let id = self.create_topology_rule(rule, &loaded)?;
+            loaded.topology_rules.push(id);
+        }
+        loaded.dropped_topology_rules = checked.dropped;
         Ok(loaded)
     }
 
@@ -305,6 +383,9 @@ impl Loader {
     /// the full load created stands, and a delta's sidecar carries no drawing
     /// info to send in any case.
     fn load_incremental(&self, sidecar: &Sidecar, directory: &Path) -> Result<Loaded, LoadError> {
+        if self.project.is_some() {
+            return Err(LoadError::ProjectOnDelta);
+        }
         let mut loaded = Loaded::default();
         let held = self.get(&format!("{API}/datasets"))?;
         for plan in &sidecar.datasets {
@@ -316,16 +397,13 @@ impl Loader {
             let branch = named_id(&branches, BRANCH).ok_or_else(|| LoadError::MissingBranch {
                 name: plan.dataset.name.clone(),
             })?;
-            loaded
-                .datasets
-                .insert(plan.dataset.name.clone(), dataset.clone());
-            loaded
-                .branches
-                .insert(plan.dataset.name.clone(), branch.clone());
-            let committed = self.commit_features(plan, &branch, directory)?;
-            if committed.features > 0 {
-                loaded.features.insert(plan.dataset.name.clone(), committed);
-            }
+            loaded.datasets.insert(plan.dataset.name.clone(), dataset);
+            loaded.branches.insert(plan.dataset.name.clone(), branch);
+        }
+        let plans = self.changed_covering_first(sidecar, directory, &loaded)?;
+        self.check_delta(&plans, directory, &loaded)?;
+        for plan in plans {
+            self.commit_features(plan, directory, CalculationRules::Skip, &mut loaded)?;
         }
         self.apply_attachments(sidecar, directory, &mut loaded)?;
         Ok(loaded)
@@ -502,85 +580,38 @@ impl Loader {
         id_of(&route, &body)
     }
 
-    /// The dataset's features, in batches. Read a line at a time rather than
-    /// held in memory: a real geodatabase table is bigger than the process
-    /// should be, and the file is written one insert operation per line so
-    /// that reading it that way is possible.
     fn commit_features(
         &self,
         plan: &DatasetPlan,
-        branch_id: &str,
         directory: &Path,
-    ) -> Result<Committed, LoadError> {
-        let Some(relative) = &plan.features else {
-            return Ok(Committed::default());
-        };
-        let path = directory.join(relative);
-        let file = std::fs::File::open(&path).map_err(|source| LoadError::Read {
-            path: path.display().to_string(),
-            source,
-        })?;
-
-        let mut committed = Committed::default();
-        let mut batch: Vec<FeatureOp> = Vec::new();
-        let mut bytes = 0usize;
-        for (index, line) in std::io::BufReader::new(file).lines().enumerate() {
-            let line = line.map_err(|source| LoadError::Read {
-                path: path.display().to_string(),
-                source,
-            })?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let feature: FeatureOp =
-                serde_json::from_str(&line).map_err(|error| LoadError::BadFeature {
-                    path: relative.clone(),
-                    line: index + 1,
-                    message: error.to_string(),
-                })?;
-            // flushed before the feature goes in, not after: a batch that is
-            // already at the limit and then takes one more line is the body
-            // ptolemy refuses
-            if !batch.is_empty()
-                && (batch.len() >= BATCH_FEATURES || bytes + line.len() > MAX_FEATURE_BYTES)
-            {
-                self.commit(plan, branch_id, &batch)?;
-                committed.features += batch.len();
-                committed.commits += 1;
-                batch.clear();
-                bytes = 0;
-            }
-            bytes += line.len();
-            batch.push(feature);
-        }
-        if !batch.is_empty() {
-            self.commit(plan, branch_id, &batch)?;
-            committed.features += batch.len();
-            committed.commits += 1;
-        }
-        Ok(committed)
-    }
-
-    fn commit(
-        &self,
-        plan: &DatasetPlan,
-        branch_id: &str,
-        features: &[FeatureOp],
+        calculation_rules: CalculationRules,
+        loaded: &mut Loaded,
     ) -> Result<(), LoadError> {
-        self.post(
-            &format!("{API}/branches/{branch_id}/commit"),
-            &CommitBody {
-                message: &format!(
-                    "verne: {} operation{} of {}",
-                    features.len(),
-                    if features.len() == 1 { "" } else { "s" },
-                    plan.source_table
-                ),
-                author: &plan.dataset.created_by,
-                operations: features,
-            },
-        )
-        .map(drop)
+        let route = format!(
+            "{API}/branches/{}/commit",
+            loaded.branches[&plan.dataset.name]
+        );
+        let committed = send_batches(plan, directory, |features| {
+            self.post(
+                &route,
+                &CommitBody {
+                    message: &format!(
+                        "verne: {} operation{} of {}",
+                        features.len(),
+                        if features.len() == 1 { "" } else { "s" },
+                        plan.source_table
+                    ),
+                    author: &plan.dataset.created_by,
+                    operations: features,
+                    skip_calculation_rules: calculation_rules == CalculationRules::Skip,
+                },
+            )
+            .map(drop)
+        })?;
+        if committed.features > 0 {
+            loaded.features.insert(plan.dataset.name.clone(), committed);
+        }
+        Ok(())
     }
 
     /// One blob, base64 into the upload route. The only body built out of a
@@ -693,6 +724,33 @@ impl Loader {
         id_of(&route, &body)
     }
 
+    fn create_attribute_rules(
+        &self,
+        plan: &DatasetPlan,
+        loaded: &mut Loaded,
+    ) -> Result<(), LoadError> {
+        let name = &plan.dataset.name;
+        let route = format!("{API}/datasets/{}/attribute-rules", loaded.datasets[name]);
+        for rule in &plan.attribute_rules {
+            let body = self.post(&route, rule)?;
+            loaded
+                .attribute_rules
+                .insert((name.clone(), rule.name.clone()), id_of(&route, &body)?);
+        }
+        Ok(())
+    }
+
+    fn create_topology_rule(
+        &self,
+        rule: &NewTopologyRule,
+        loaded: &Loaded,
+    ) -> Result<String, LoadError> {
+        let dataset = topology_dataset_id(loaded, rule, &rule.dataset)?;
+        let route = format!("{API}/datasets/{dataset}/topology-rules");
+        let body = self.post(&route, &TopologyRuleBody::of(rule, loaded)?)?;
+        id_of(&route, &body)
+    }
+
     /// A DELETE, which only an attachment operation makes: ptolemy has no route
     /// that changes an attachment, so replacing one is deleting it and
     /// uploading the new bytes.
@@ -772,6 +830,84 @@ impl Loader {
     }
 }
 
+struct FeatureLine {
+    operation: FeatureOp,
+    bytes: usize,
+}
+
+type FeatureLines = Box<dyn Iterator<Item = Result<FeatureLine, LoadError>>>;
+
+fn feature_lines(plan: &DatasetPlan, directory: &Path) -> Result<FeatureLines, LoadError> {
+    let Some(relative) = plan.features.clone() else {
+        return Ok(Box::new(std::iter::empty()));
+    };
+    let path = directory.join(&relative);
+    let shown_path = path.display().to_string();
+    let unreadable = move |source| LoadError::Read {
+        path: shown_path.clone(),
+        source,
+    };
+    let file = std::fs::File::open(&path).map_err(&unreadable)?;
+    let lines = std::io::BufReader::new(file).lines().enumerate();
+    Ok(Box::new(lines.filter_map(move |(index, line)| {
+        let line = match line {
+            Ok(line) => line,
+            Err(source) => return Some(Err(unreadable(source))),
+        };
+        if line.trim().is_empty() {
+            return None;
+        }
+        let parsed = serde_json::from_str(&line)
+            .map(|operation| FeatureLine {
+                operation,
+                bytes: line.len(),
+            })
+            .map_err(|error| LoadError::BadFeature {
+                path: relative.clone(),
+                line: index + 1,
+                message: error.to_string(),
+            });
+        Some(parsed)
+    })))
+}
+
+/// The dataset's features, in batches. Read a line at a time rather than
+/// held in memory: a real geodatabase table is bigger than the process
+/// should be, and the file is written one insert operation per line so
+/// that reading it that way is possible.
+fn send_batches(
+    plan: &DatasetPlan,
+    directory: &Path,
+    mut send: impl FnMut(&[FeatureOp]) -> Result<(), LoadError>,
+) -> Result<Committed, LoadError> {
+    let mut committed = Committed::default();
+    let mut batch: Vec<FeatureOp> = Vec::new();
+    let mut bytes = 0usize;
+    for line in feature_lines(plan, directory)? {
+        let line = line?;
+        // flushed before the feature goes in, not after: a batch that is
+        // already at the limit and then takes one more line is the body
+        // ptolemy refuses
+        if !batch.is_empty()
+            && (batch.len() >= BATCH_FEATURES || bytes + line.bytes > MAX_FEATURE_BYTES)
+        {
+            send(&batch)?;
+            committed.features += batch.len();
+            committed.commits += 1;
+            batch.clear();
+            bytes = 0;
+        }
+        bytes += line.bytes;
+        batch.push(line.operation);
+    }
+    if !batch.is_empty() {
+        send(&batch)?;
+        committed.features += batch.len();
+        committed.commits += 1;
+    }
+    Ok(committed)
+}
+
 /// Which loaded attachment an operation is about, out of the ones ptolemy lists
 /// on the feature under that name.
 enum Held {
@@ -785,6 +921,12 @@ fn refuse(verb: &str, name: &str, feature: &str, count: usize) -> String {
     format!(
         "{count} attachments on the feature {feature} are called {name}, so which of them the source {verb} cannot be told and none was touched"
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CalculationRules {
+    Run,
+    Skip,
 }
 
 #[derive(Clone, Copy)]
@@ -837,6 +979,55 @@ fn dataset_id<'a>(
         })
 }
 
+fn topology_dataset_id<'a>(
+    loaded: &'a Loaded,
+    rule: &NewTopologyRule,
+    name: &str,
+) -> Result<&'a str, LoadError> {
+    loaded
+        .datasets
+        .get(name)
+        .map(String::as_str)
+        .ok_or_else(|| LoadError::UnknownTopologyDataset {
+            topology: rule.topology.clone(),
+            dataset: name.to_string(),
+        })
+}
+
+#[derive(Serialize)]
+struct AttachProjectBody {
+    project_id: Uuid,
+}
+
+#[derive(Serialize)]
+struct TopologyRuleBody<'a> {
+    rule: TopologyRuleKind,
+    subtype_code: Option<i32>,
+    covering_dataset_id: Option<&'a str>,
+    covering_subtype_code: Option<i32>,
+    tolerance: f64,
+    tolerance_srid: Option<i32>,
+    tolerance_crs_wkt: Option<&'a str>,
+}
+
+impl<'a> TopologyRuleBody<'a> {
+    fn of(rule: &'a NewTopologyRule, loaded: &'a Loaded) -> Result<Self, LoadError> {
+        Ok(TopologyRuleBody {
+            rule: rule.rule,
+            subtype_code: rule.subtype_code,
+            covering_dataset_id: rule
+                .covering_dataset
+                .as_deref()
+                .map(|covering| topology_dataset_id(loaded, rule, covering))
+                .transpose()?,
+            covering_subtype_code: rule.covering_subtype_code,
+            tolerance: rule.tolerance,
+            tolerance_srid: rule.tolerance_srid,
+            tolerance_crs_wkt: rule.tolerance_crs_wkt.as_deref(),
+        })
+    }
+}
+
 /// `POST /api/v1/datasets/{id}/subtypes`: the sidecar's subtype with the domain
 /// names swapped for the ids their domains came back with. The one place a
 /// sidecar field is not posted as it stands.
@@ -882,6 +1073,7 @@ struct CommitBody<'a> {
     message: &'a str,
     author: &'a str,
     operations: &'a [FeatureOp],
+    skip_calculation_rules: bool,
 }
 
 /// `POST /api/v1/branches/{branch}/features/{feature}/attachments`: the

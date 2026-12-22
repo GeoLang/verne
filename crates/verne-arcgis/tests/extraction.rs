@@ -298,11 +298,10 @@ fn a_date_attribute_is_rewritten_as_rfc3339() {
     assert_eq!(written[0].properties["drilled"], "2025-04-02T21:51:30Z");
     assert_eq!(written[0].properties["depth"], 12.5);
     assert_eq!(written[0].properties["status"], 1);
-    // a null attribute is left out rather than sent as a null
-    assert!(
-        !written[1].properties.contains_key("drilled"),
-        "{:?}",
-        written[1].properties
+    // arcade in ptolemy raises on a property the feature does not have
+    assert_eq!(
+        written[1].properties.get("drilled"),
+        Some(&serde_json::Value::Null)
     );
 }
 
@@ -350,8 +349,7 @@ fn the_schema_declares_the_nearest_type_ptolemy_has() {
             ("objectid", "integer", false),
             ("status", "integer", false),
             ("depth", "float", false),
-            // ptolemy has nothing temporal, so a Date column is a string
-            ("drilled", "string", false),
+            ("drilled", "date", false),
         ]
     );
     // the alias is stored on the schema, which is the whole of what happens to it
@@ -376,8 +374,8 @@ fn the_domains_hold_the_coded_values_and_the_range() {
     assert_eq!(
         coded.coded_values,
         Some(json!([
-            { "code": "1", "name": "Active" },
-            { "code": "2", "name": "Plugged" }
+            { "code": 1, "name": "Active" },
+            { "code": 2, "name": "Plugged" }
         ]))
     );
 

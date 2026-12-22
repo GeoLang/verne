@@ -7,7 +7,8 @@
 //! Every request-shaped struct here mirrors a ptolemy request body field for
 //! field, so loading is a POST of the struct rather than a translation that can
 //! drift from the API. Four fields cannot mirror one. A subtype's domain
-//! assignments and a relationship's two sides name ptolemy rows by the id of a
+//! assignments, a relationship's two sides and a topology rule's datasets name
+//! ptolemy rows by the id of a
 //! thing that does not exist until the load is running, so those carry the
 //! source's names and the loader does the swap; both are typed as maps and
 //! names rather than as ids, so the swap cannot be forgotten. The third is an
@@ -75,6 +76,12 @@ pub struct NewDataset {
     /// with the token subject; it is here so the sidecar says who made it even
     /// when it is never loaded.
     pub created_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_srid: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_crs_wkt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_catalog_id: Option<String>,
 }
 
 /// One column: ptolemy's `FieldDef`.
@@ -86,7 +93,7 @@ pub struct NewDataset {
 pub struct NewField {
     pub name: String,
     /// One of ptolemy's names: `string`, `integer`, `float`, `boolean`,
-    /// `array`, `object`. Unlike a dataset's geometry type, an unknown name is
+    /// `array`, `object`, `date`. Unlike a dataset's geometry type, an unknown name is
     /// rejected there rather than defaulted, so a wrong one fails the load
     /// rather than landing quietly.
     pub field_type: String,
@@ -96,6 +103,8 @@ pub struct NewField {
     /// The label the source's users read the column by, where it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 /// A dataset's schema: `PUT /api/v1/datasets/{id}/schema`.
@@ -119,7 +128,7 @@ pub struct NewDomain {
     pub name: String,
     /// `coded_value` or `range`.
     pub domain_type: String,
-    /// `string`, `integer` or `float`.
+    /// `string`, `integer`, `float` or `date`.
     pub field_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coded_values: Option<serde_json::Value>,
@@ -127,19 +136,26 @@ pub struct NewDomain {
     pub range_min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range_max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_min_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_max_date: Option<String>,
 }
 
 impl NewDomain {
     /// Codes and their labels, in the `[{"code": ..., "name": ...}]` shape
     /// ptolemy's schema documents for the column.
-    pub fn coded<C: Into<String>, L: Into<String>>(
+    pub fn coded<C: Into<serde_json::Value>, L: Into<String>>(
         name: impl Into<String>,
         field_type: impl Into<String>,
         values: impl IntoIterator<Item = (C, L)>,
     ) -> Self {
         let coded: Vec<serde_json::Value> = values
             .into_iter()
-            .map(|(code, label)| serde_json::json!({ "code": code.into(), "name": label.into() }))
+            .map(|(code, label)| {
+                let code: serde_json::Value = code.into();
+                serde_json::json!({ "code": code, "name": label.into() })
+            })
             .collect();
         NewDomain {
             name: name.into(),
@@ -148,6 +164,8 @@ impl NewDomain {
             coded_values: Some(serde_json::Value::Array(coded)),
             range_min: None,
             range_max: None,
+            range_min_date: None,
+            range_max_date: None,
         }
     }
 
@@ -164,6 +182,21 @@ impl NewDomain {
             coded_values: None,
             range_min: min,
             range_max: max,
+            range_min_date: None,
+            range_max_date: None,
+        }
+    }
+
+    pub fn date_range(name: impl Into<String>, min: Option<String>, max: Option<String>) -> Self {
+        NewDomain {
+            name: name.into(),
+            domain_type: "range".into(),
+            field_type: "date".into(),
+            coded_values: None,
+            range_min: None,
+            range_max: None,
+            range_min_date: min,
+            range_max_date: max,
         }
     }
 }
@@ -181,6 +214,80 @@ pub struct NewSubtype {
     /// domain row, and no domain has one until it is loaded, so the loader
     /// swaps each name for the id that domain came back with.
     pub domain_assignments: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttributeRuleType {
+    Calculation,
+    Constraint,
+    Validation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewAttributeRule {
+    pub name: String,
+    pub rule_type: AttributeRuleType,
+    pub trigger_event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_name: Option<String>,
+    pub expression: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    pub enabled: bool,
+    pub execution_order: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype_codes: Option<Vec<i32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggering_fields: Option<Vec<String>>,
+    pub is_editable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_number: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub batch: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopologyRuleKind {
+    PolygonsMustNotOverlap,
+    PolygonsMustNotHaveGaps,
+    MustBeCoveredByFeature,
+    MustBeCoveredByDataset,
+    LinesMustNotSelfIntersect,
+    LinesMustNotHaveDangles,
+    LineEndpointsMustBeCoveredBy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewTopologyRule {
+    pub topology: String,
+    pub rule: TopologyRuleKind,
+    pub dataset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covering_dataset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covering_subtype_code: Option<i32>,
+    pub tolerance: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance_srid: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance_crs_wkt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreakingRow {
+    pub dataset: String,
+    pub rule: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_id: Option<i64>,
+    pub feature_id: String,
+    pub message: String,
 }
 
 /// A relationship class: `POST /api/v1/datasets/{id}/relationships`.
@@ -461,6 +568,8 @@ pub struct DatasetPlan {
     pub schema: NewSchema,
     pub domains: Vec<NewDomain>,
     pub subtypes: Vec<NewSubtype>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attribute_rules: Vec<NewAttributeRule>,
 }
 
 /// Everything an extraction produced, with the bulk of it named rather than
@@ -494,6 +603,10 @@ pub struct Sidecar {
     /// `DatasetPlan::features` is.
     #[serde(default)]
     pub attachments: Vec<AttachmentOp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub topology_rules: Vec<NewTopologyRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breaking_rows: Vec<BreakingRow>,
     pub log: ExtractionLog,
 }
 

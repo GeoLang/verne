@@ -9,6 +9,7 @@ mod extract;
 mod features;
 mod scan;
 mod source;
+pub mod topology;
 mod verdict;
 
 pub use extract::Extraction;

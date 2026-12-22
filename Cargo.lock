@@ -768,6 +768,9 @@ name = "deranged"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "derive_more"
@@ -874,7 +877,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -979,7 +982,7 @@ dependencies = [
  "fallible-streaming-iterator",
  "flatbuffers",
  "geo-traits",
- "geozero",
+ "geozero 0.15.1",
  "log",
  "tempfile",
 ]
@@ -1151,10 +1154,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "geolang-geotiff-reader"
-version = "0.2.5"
+name = "geojson"
+version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5bdec8772ad0d84c003c79799b89e7e934838690ddae0b1fe4f7ee76bddffef"
+checksum = "e26f3c45b36fccc9cf2805e61d4da6bc4bbd5a3a9589b01afa3a40eff703bd79"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "geolang-geotiff-reader"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de9fec3f9a39965c7846bad7cfd4c3a85369efbbcc0bc956af7d2c3c511b7c28"
 dependencies = [
  "flate2",
  "hayro-ccitt",
@@ -1164,18 +1179,18 @@ dependencies = [
  "ruzstd",
  "thiserror 2.0.21",
  "turbojpeg",
- "weezl",
+ "weezl 0.1.12",
  "zune-jpeg",
 ]
 
 [[package]]
 name = "geoplumb"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/geoplumb.git?branch=master#0d0d3fc50d6883270698d87a7e945401cdac7cfb"
+source = "git+https://github.com/GeoLang/geoplumb.git?branch=master#b4840a6d531c45fc183c873a8b764966637a0299"
 dependencies = [
  "arrow-array",
  "arrow-schema",
- "base64 0.22.1",
+ "base64 0.23.1",
  "blusc",
  "bytes",
  "bzip2-rs",
@@ -1220,6 +1235,21 @@ dependencies = [
  "turbojpeg",
  "zarrs",
  "zip",
+]
+
+[[package]]
+name = "geozero"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5f28f34864745eb2f123c990c6ffd92c1584bd39439b3f27ff2a0f4ea5b309b"
+dependencies = [
+ "geo-types",
+ "geojson",
+ "log",
+ "scroll",
+ "serde_json",
+ "thiserror 1.0.69",
+ "wkt",
 ]
 
 [[package]]
@@ -1911,7 +1941,7 @@ dependencies = [
 [[package]]
 name = "jung-core"
 version = "0.2.0"
-source = "git+https://github.com/GeoLang/jung.git?branch=master#54d3704e7ff0e9decb3f226f5557d67c6343f687"
+source = "git+https://github.com/GeoLang/jung.git?branch=master#5d151d2caa60a901226af470cd376ca003ece1da"
 dependencies = [
  "jung-mvt",
  "jung-style",
@@ -1924,7 +1954,7 @@ dependencies = [
 [[package]]
 name = "jung-mvt"
 version = "0.2.0"
-source = "git+https://github.com/GeoLang/jung.git?branch=master#54d3704e7ff0e9decb3f226f5557d67c6343f687"
+source = "git+https://github.com/GeoLang/jung.git?branch=master#5d151d2caa60a901226af470cd376ca003ece1da"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1932,7 +1962,7 @@ dependencies = [
 [[package]]
 name = "jung-style"
 version = "0.2.0"
-source = "git+https://github.com/GeoLang/jung.git?branch=master#54d3704e7ff0e9decb3f226f5557d67c6343f687"
+source = "git+https://github.com/GeoLang/jung.git?branch=master#5d151d2caa60a901226af470cd376ca003ece1da"
 dependencies = [
  "serde",
  "serde_json",
@@ -2275,7 +2305,7 @@ dependencies = [
 [[package]]
 name = "nubis-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/nubis.git?branch=master#af1172c466dc049036b484552601ba8fd62677de"
+source = "git+https://github.com/GeoLang/nubis.git?branch=master#33da78aa2cf90ed1b2260d5e5477a8dd741aa447"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2782,9 +2812,9 @@ dependencies = [
 
 [[package]]
 name = "projicio-core"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a47094279cc29b222ef4a4012bbd56c372ca1c9ddbe9cffdc73f887956514e9e"
+checksum = "bc620510190adca32038b5008398fb6124ec49a9c76ede7e0afd3d7370d663fe"
 dependencies = [
  "geolang-geotiff-reader",
  "jiff",
@@ -2795,9 +2825,9 @@ dependencies = [
 
 [[package]]
 name = "projicio-epsg-format"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82a332ee589ab8b06ed8b97722bf514decd169639347de0af597847aa3b72d81"
+checksum = "300a9ae401ad4a6e70f1677ca0d8f1ef90a4a081c28f5901220fb781ad334205"
 
 [[package]]
 name = "protobuf"
@@ -2848,6 +2878,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e36c2f31e0a47f9280fb347ef5e461ffcd2c52dd520d8e216b52f93b0b0d7d6"
 dependencies = [
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "ptolemy-arcade"
+version = "0.1.0"
+source = "git+https://github.com/GeoLang/ptolemy.git?branch=master#e063842d497f5ada994c464b8ac62d0b9ade0b92"
+dependencies = [
+ "getrandom 0.4.3",
+ "ptolemy-core",
+ "serde_json",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "ptolemy-core"
+version = "0.1.0"
+source = "git+https://github.com/GeoLang/ptolemy.git?branch=master#e063842d497f5ada994c464b8ac62d0b9ade0b92"
+dependencies = [
+ "geo-types",
+ "geozero 0.14.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "uuid",
 ]
 
 [[package]]
@@ -2941,7 +2997,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3218,7 +3274,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3275,7 +3331,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3340,6 +3396,12 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "scroll"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "04c565b551bafbef4157586fa379538366e4385d42082f255bfd96e4fe8519da"
 
 [[package]]
 name = "security-framework"
@@ -3687,19 +3749,19 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "terrano-core"
 version = "0.3.0"
-source = "git+https://github.com/GeoLang/terrano.git?branch=master#4731d5e293d139331f295becfc167646fea08987"
+source = "git+https://github.com/GeoLang/terrano.git?branch=master#b77154004381d31abf5ac35e4f8bfadc3fbaeaa3"
 dependencies = [
  "flate2",
  "geolang-geotiff-reader",
  "ruzstd",
  "thiserror 2.0.21",
- "weezl",
+ "weezl 0.2.1",
 ]
 
 [[package]]
@@ -3931,7 +3993,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "topoi-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/topoi.git?branch=master#70f8ee2817325bb3f4832d191e369f959b6e7cd8"
+source = "git+https://github.com/GeoLang/topoi.git?branch=master#8f53812be579141de72ee20f27577c520177ae51"
 dependencies = [
  "i_overlay",
  "serde",
@@ -4184,6 +4246,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 
@@ -4212,6 +4275,10 @@ name = "verne-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "ptolemy-arcade",
+ "serde_json",
+ "tempfile",
+ "uuid",
  "verne-arcgis",
  "verne-core",
  "verne-gdb",
@@ -4223,9 +4290,14 @@ dependencies = [
 name = "verne-core"
 version = "0.1.0"
 dependencies = [
+ "ptolemy-arcade",
+ "ptolemy-core",
  "serde",
  "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
  "time",
+ "uuid",
 ]
 
 [[package]]
@@ -4259,6 +4331,7 @@ name = "verne-load"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "ptolemy-arcade",
  "reqwest",
  "serde",
  "serde_json",
@@ -4430,6 +4503,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
+name = "weezl"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4ca08e5ef825b65b056d9efbd95c8750683f0a6d0466d02e96dc2e4e360f3d2"
+
+[[package]]
 name = "which"
 version = "4.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4476,7 +4555,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4640,6 +4719,18 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "wkt"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54f7f1ff4ea4c18936d6cd26a6fd24f0003af37e951a8e0e8b9e9a2d0bd0a46d"
+dependencies = [
+ "geo-types",
+ "log",
+ "num-traits",
+ "thiserror 1.0.69",
+]
 
 [[package]]
 name = "writeable"

@@ -1160,9 +1160,10 @@ fn attribute_rules_reach_the_sidecar_as_ptolemy_takes_them() {
     assert_eq!(pads.subtype_codes, Some(vec![1]));
     assert_eq!(pads.trigger_event, "insert");
     assert!(!rule(&extracted, "Switched off").enabled);
+    assert!(rule(&extracted, "Inspection count").enabled);
 
     let wells = extracted.sidecar.dataset("wells").expect("wells");
-    for refused in ["Next number", "Unreadable"] {
+    for refused in ["Next number", "Unreadable", "Photo count"] {
         assert!(
             !wells
                 .attribute_rules

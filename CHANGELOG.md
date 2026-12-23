@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- 2026-12-23: attribute rules that use `FeatureSetByRelationshipName` are carried when
+  the load creates the relationship class they name.
 - 2026-12-23: relationship classes are loaded with both keys and their mapping
   table, so ptolemy lists related features after a load and after a delta.
 - 2026-12-23: a geodatabase's OBJECTID is loaded as an attribute in a dataset that

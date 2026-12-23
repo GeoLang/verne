@@ -10,9 +10,7 @@ use ptolemy_arcade::value::{
     Feature, FeatureClass, FeatureSet, FeatureSetQuery, FeatureSetSource, Geometry,
     SpatialReference, field_value, keys_match,
 };
-use ptolemy_arcade::{
-    Answer, GeometryQuery, Globals, Host, Program, RelatedRows, Statistic, Value,
-};
+use ptolemy_arcade::{Answer, GeometryQuery, Globals, Host, Program, Statistic, Value};
 use ptolemy_core::geoconvert::wkb_shape;
 use ptolemy_core::schema::{
     CodedValue, DatasetSchema, DatasetWriteRules, Domain, DomainConstraint, DomainFieldType,
@@ -317,6 +315,7 @@ impl<'a> ExtractedDataset<'a> {
             class: self.class.clone(),
             branch_id: self.class.dataset_id,
             hidden_feature,
+            related_keys: None,
         })
     }
 
@@ -460,7 +459,11 @@ impl<'a> ExtractedRows<'a> {
         &mut self,
         query: &FeatureSetQuery,
     ) -> Result<(&'a ExtractedDataset<'a>, Vec<&'a StoredRow>), String> {
-        if !query.filters.is_empty() || !query.spatial_filters.is_empty() || query.order.is_some() {
+        if !query.limited.is_empty()
+            || !query.filters.is_empty()
+            || !query.spatial_filters.is_empty()
+            || query.order.is_some()
+        {
             return self
                 .needs_ptolemy("it filters or orders a FeatureSet, which ptolemy does in PostGIS");
         }
@@ -515,7 +518,11 @@ impl Host for ExtractedRows<'_> {
         Ok(dataset.source(self.hidden_feature.filter(|_| is_own)))
     }
 
-    async fn related_rows(&mut self, _: &Feature, _: &str) -> Result<RelatedRows, String> {
+    async fn related_rows(
+        &mut self,
+        _: &Feature,
+        _: &str,
+    ) -> Result<Arc<FeatureSetSource>, String> {
         self.needs_ptolemy("it reads related rows")
     }
 

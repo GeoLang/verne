@@ -321,6 +321,10 @@ pub struct NewRelationshipMapping {
 }
 
 impl NewRelationship {
+    pub fn relates(&self, dataset: &str) -> bool {
+        self.origin_dataset == dataset || self.destination_dataset == dataset
+    }
+
     pub fn is_keyed_on(&self, dataset: &str, field: &str) -> bool {
         let foreign_key_dataset = match &self.mapping {
             Some(mapping) => &mapping.dataset,

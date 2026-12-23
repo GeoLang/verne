@@ -226,6 +226,46 @@ fn carried_rules_and_the_rows_breaking_them_reach_the_sidecar() {
 }
 
 #[test]
+fn rules_that_need_ptolemy_to_read_rows_are_carried_and_not_checked() {
+    let constraint = |name: &str, script: &str| {
+        let mut rule = rule(name, "esriARTConstraint", script);
+        rule["errorMessage"] = json!("refused");
+        rule
+    };
+    let (extraction, _directory) = extract(vec![
+        constraint(
+            "Has logs",
+            "Count(FeatureSetByRelationshipName($feature, \"wells_logs\")) > 5",
+        ),
+        constraint(
+            "First is shallow",
+            "Count(Filter(Top($featureSet, 1), \"depth > 1000\")) == 0",
+        ),
+    ]);
+    let wells = extraction.sidecar.dataset("Wells").expect("the layer");
+    let carried: Vec<&str> = wells
+        .attribute_rules
+        .iter()
+        .map(|rule| rule.name.as_str())
+        .collect();
+    assert_eq!(carried, ["Has logs", "First is shallow"]);
+    for name in carried {
+        let breaking = &extraction.sidecar.breaking_rows;
+        assert!(breaking.iter().all(|row| row.rule != name), "{breaking:?}");
+        let logged = format!("rows checked against attribute rule \"{name}\"");
+        assert!(
+            extraction
+                .sidecar
+                .log
+                .entries
+                .iter()
+                .any(|entry| entry.detail == logged),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn a_delta_names_the_rules_that_changed_since_the_full_extraction() {
     let (_full, previous) = extract(rules());
     let mut now = rules();

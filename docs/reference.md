@@ -123,8 +123,9 @@ A rule is unsupported, with the reason, when:
 - it references an external service
 - it passes `FeatureSetByName` something other than a string literal, or names a
   class the source does not have
-- it names `FeatureSetByRelationshipName`: verne cannot check that the class it
-  reads is one the load creates
+- it passes `FeatureSetByRelationshipName` something other than a string literal,
+  or names a relationship class the load does not create for a class the rule
+  reads, such as an attachment relationship
 - it has no Arcade, as a Data Reviewer check has none
 - ptolemy would refuse to create it, as it does a constraint or validation rule
   with no error message

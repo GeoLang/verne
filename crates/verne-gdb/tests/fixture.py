@@ -413,6 +413,20 @@ def attribute_rules(pads_uuid):
         attribute_rule(
             10, "Unreadable", "Calculation", "1", FieldName="depth", IsEnabled="maybe"
         ),
+        attribute_rule(
+            11,
+            "Inspection count",
+            "Calculation",
+            "Count(FeatureSetByRelationshipName($feature, 'wells_inspections'))",
+            FieldName="depth",
+        ),
+        attribute_rule(
+            12,
+            "Photo count",
+            "Calculation",
+            "Count(FeatureSetByRelationshipName($feature, 'wells_attach'))",
+            FieldName="depth",
+        ),
     ]
     return (
         "<AttributeRules xsi:type='typens:ArrayOfAttributeRule'>"

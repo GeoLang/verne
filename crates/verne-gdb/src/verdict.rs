@@ -151,20 +151,32 @@ pub fn subtype_item(table: &Table) -> Option<Item> {
 // ─── Attribute rules ────────────────────────────────────────────────
 
 pub fn attribute_rules(scan: &Scan, table: &Table) -> Vec<JudgedAttributeRule> {
+    let relationships: Vec<NewRelationship> = scan
+        .relationships
+        .iter()
+        .filter(|held| !is_media(held))
+        .filter_map(|relationship| carried_relationship(scan, relationship).ok())
+        .collect();
     table
         .definition
         .attribute_rules
         .iter()
         .map(|rule| {
-            judge_attribute_rule(&table.name, &rule.name, rule.typed(), |class| {
-                let read = scan
-                    .table_by_catalog_id(class)
-                    .or_else(|| scan.user_tables().find(|table| table.name == class))?;
-                Some(match read.name == table.name {
-                    true => ClassRead::OwnClass,
-                    false => ClassRead::OtherClass(read.name.clone()),
-                })
-            })
+            judge_attribute_rule(
+                &table.name,
+                &rule.name,
+                rule.typed(),
+                &relationships,
+                |class| {
+                    let read = scan
+                        .table_by_catalog_id(class)
+                        .or_else(|| scan.user_tables().find(|table| table.name == class))?;
+                    Some(match read.name == table.name {
+                        true => ClassRead::OwnClass,
+                        false => ClassRead::OtherClass(read.name.clone()),
+                    })
+                },
+            )
         })
         .collect()
 }

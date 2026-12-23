@@ -1,7 +1,7 @@
-use ptolemy_arcade::FeatureSetName;
+use ptolemy_arcade::{FeatureSetName, Program};
 
 use crate::model::{Item, ItemKind, Target, Verdict};
-use crate::sidecar::{AttributeRuleType, NewAttributeRule};
+use crate::sidecar::{AttributeRuleType, NewAttributeRule, NewRelationship};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EsriAttributeRule {
@@ -55,10 +55,7 @@ fn trigger(event: &str) -> Result<&'static str, String> {
     }
 }
 
-fn read_classes(
-    script: &str,
-    find_class: impl Fn(&str) -> Option<ClassRead>,
-) -> Result<Vec<String>, String> {
+fn supported_program(script: &str) -> Result<Program, String> {
     if script.trim().is_empty() {
         return Err("the rule has no Arcade expression, which is how ArcGIS stores a Data Reviewer check, and ptolemy runs Arcade only".into());
     }
@@ -71,12 +68,13 @@ fn read_classes(
             unsupported.join(", ")
         ));
     }
-    if script
-        .to_lowercase()
-        .contains("featuresetbyrelationshipname")
-    {
-        return Err("the expression names FeatureSetByRelationshipName, and verne cannot check that the relationship class it reads is one the load creates, so the rule could refuse every write".into());
-    }
+    Ok(program)
+}
+
+fn read_classes(
+    program: &Program,
+    find_class: impl Fn(&str) -> Option<ClassRead>,
+) -> Result<Vec<String>, String> {
     let mut others = Vec::new();
     for name in program.feature_set_names() {
         let FeatureSetName::Literal(name) = name else {
@@ -99,14 +97,65 @@ fn read_classes(
     Ok(others)
 }
 
+fn read_relationships(
+    program: &Program,
+    class: &str,
+    other_classes: &[String],
+    created: &[NewRelationship],
+) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for name in program.relationship_names() {
+        let FeatureSetName::Literal(name) = name else {
+            return Err("the expression passes FeatureSetByRelationshipName a name that is not a string literal, so verne cannot tell which relationship class it reads".into());
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let named: Vec<&NewRelationship> = created
+        .iter()
+        .filter(|relationship| names.contains(&relationship.name))
+        .collect();
+    let mut classes_read: Vec<&str> = other_classes.iter().map(String::as_str).collect();
+    classes_read.push(class);
+    let mut at = 0;
+    while let Some(&read) = classes_read.get(at) {
+        at += 1;
+        for relationship in named.iter().filter(|held| held.relates(read)) {
+            for side in [
+                &relationship.origin_dataset,
+                &relationship.destination_dataset,
+            ] {
+                if !classes_read.contains(&side.as_str()) {
+                    classes_read.push(side);
+                }
+            }
+        }
+    }
+    for name in &names {
+        let is_related = named
+            .iter()
+            .any(|held| held.name == *name && classes_read.iter().any(|read| held.relates(read)));
+        if !is_related {
+            return Err(format!(
+                "the expression reads the relationship class {name}, and the load creates no class of that name for a class the rule reads, so ptolemy would refuse every write that runs the rule"
+            ));
+        }
+    }
+    Ok(names)
+}
+
 struct Carried {
     rule: NewAttributeRule,
     losses: Vec<String>,
     reads: Vec<String>,
+    relationships: Vec<String>,
 }
 
 fn carry(
+    class: &str,
     rule: &EsriAttributeRule,
+    created: &[NewRelationship],
     find_class: impl Fn(&str) -> Option<ClassRead>,
 ) -> Result<Carried, String> {
     let rule_type = match rule.rule_type.as_str() {
@@ -124,7 +173,9 @@ fn carry(
             "the rule references an external service, which ptolemy's Arcade cannot call".into(),
         );
     }
-    let reads = read_classes(&rule.script_expression, find_class)?;
+    let program = supported_program(&rule.script_expression)?;
+    let reads = read_classes(&program, find_class)?;
+    let relationships = read_relationships(&program, class, &reads, created)?;
     let batch = match (rule_type, rule.batch) {
         (AttributeRuleType::Constraint, true) => {
             return Err(
@@ -212,6 +263,7 @@ fn carry(
         },
         losses,
         reads,
+        relationships,
     })
 }
 
@@ -235,6 +287,12 @@ fn detail(name: &str, carried: &Carried) -> String {
     if !rule.enabled {
         detail.push_str(", disabled");
     }
+    if !carried.relationships.is_empty() {
+        detail.push_str(&format!(
+            ", reads related rows through {}",
+            carried.relationships.join(", ")
+        ));
+    }
     if !carried.reads.is_empty() {
         detail.push_str(&format!(
             ", reads {}, so loading it needs `verne load --project`",
@@ -248,11 +306,12 @@ pub fn judge_attribute_rule(
     class: &str,
     name: &str,
     rule: Result<EsriAttributeRule, String>,
+    created: &[NewRelationship],
     find_class: impl Fn(&str) -> Option<ClassRead>,
 ) -> JudgedAttributeRule {
     let item =
         |detail: String, verdict| Item::new(class, ItemKind::AttributeSchema, detail, verdict);
-    match rule.and_then(|rule| carry(&rule, find_class)) {
+    match rule.and_then(|rule| carry(class, &rule, created, find_class)) {
         Err(reason) => JudgedAttributeRule {
             item: item(
                 format!("attribute rule \"{name}\""),

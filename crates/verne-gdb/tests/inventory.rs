@@ -421,6 +421,7 @@ fn each_attribute_rule_is_a_row_with_what_ptolemy_makes_of_it() {
     for (name, reason) in [
         ("Next number", "NextSequenceValue"),
         ("Unreadable", "IsEnabled is \"maybe\""),
+        ("Photo count", "the relationship class wells_attach"),
     ] {
         let row = rule(name);
         assert_eq!(row.verdict.outcome(), Outcome::Unsupported, "{name}");

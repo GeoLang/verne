@@ -973,3 +973,29 @@ fn a_rule_reading_another_dataset_loads_into_a_project_of_a_live_ptolemy() {
         assert_eq!(dataset["visibility"], "private", "{dataset}");
     }
 }
+
+#[test]
+fn a_rule_reading_related_rows_is_checked_by_a_live_ptolemy() {
+    let Some(live) = live() else {
+        return;
+    };
+    let load = |expected: usize| {
+        let mut extraction = an_extraction(&suffix());
+        let relationship = extraction.sidecar.relationships[0].name.clone();
+        extraction.sidecar.datasets[1].attribute_rules = vec![attribute_rule(
+            "one well",
+            AttributeRuleType::Constraint,
+            None,
+            &format!(
+                "Count(FeatureSetByRelationshipName($feature, \"{relationship}\")) == {expected}"
+            ),
+        )];
+        Loader::new(&live.url, &live.token)
+            .expect("the URL is one ptolemy could be at")
+            .load(&extraction.sidecar, extraction.directory.path())
+    };
+    let loaded = load(1).expect("the inspection has one well");
+    assert_eq!(loaded.attribute_rules.len(), 1);
+    let refused = load(2).expect_err("the inspection does not have two wells");
+    assert!(refused.to_string().contains("one well"), "{refused}");
+}

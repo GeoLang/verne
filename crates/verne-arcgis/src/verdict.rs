@@ -558,6 +558,10 @@ fn dedup(mut values: Vec<String>) -> Vec<String> {
 // ─── Attribute and topology rules ───────────────────────────────────
 
 pub fn attribute_rules(service: &Service, layer: &Layer) -> Vec<JudgedAttributeRule> {
+    let relationships: Vec<NewRelationship> = pairings(service)
+        .iter()
+        .filter_map(|pairing| carried_relationship(pairing, &|layer| layer.name.clone()).ok())
+        .collect();
     layer
         .attribute_rules
         .iter()
@@ -566,19 +570,25 @@ pub fn attribute_rules(service: &Service, layer: &Layer) -> Vec<JudgedAttributeR
                 .get("name")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("unnamed");
-            judge_attribute_rule(&layer.name, name, attribute_rule(raw), |class| {
-                let mut classes = service.layers.iter().filter(|held| held.queryable());
-                let by_id = classes.clone().find(|held| {
-                    held.catalog_id
-                        .as_deref()
-                        .is_some_and(|id| id.eq_ignore_ascii_case(class))
-                });
-                let read = by_id.or_else(|| classes.find(|held| held.name == class))?;
-                Some(match read.id == layer.id {
-                    true => ClassRead::OwnClass,
-                    false => ClassRead::OtherClass(read.name.clone()),
-                })
-            })
+            judge_attribute_rule(
+                &layer.name,
+                name,
+                attribute_rule(raw),
+                &relationships,
+                |class| {
+                    let mut classes = service.layers.iter().filter(|held| held.queryable());
+                    let by_id = classes.clone().find(|held| {
+                        held.catalog_id
+                            .as_deref()
+                            .is_some_and(|id| id.eq_ignore_ascii_case(class))
+                    });
+                    let read = by_id.or_else(|| classes.find(|held| held.name == class))?;
+                    Some(match read.id == layer.id {
+                        true => ClassRead::OwnClass,
+                        false => ClassRead::OtherClass(read.name.clone()),
+                    })
+                },
+            )
         })
         .collect()
 }

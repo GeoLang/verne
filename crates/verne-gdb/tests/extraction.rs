@@ -6,8 +6,8 @@ use std::process::Command;
 
 use verne_core::sidecar::Action;
 use verne_core::{
-    AttachmentOp, AttributeRuleType, Item, ItemKind, NewAttributeRule, Report, SIDECAR_FILE,
-    Sidecar, TopologyRuleKind, Verdict,
+    AttachmentOp, AttributeRuleType, Item, ItemKind, NewAttributeRule, NewRelationshipMapping,
+    Report, SIDECAR_FILE, Sidecar, TopologyRuleKind, Verdict,
 };
 use verne_gdb::GdbSource;
 
@@ -155,12 +155,9 @@ fn the_log_names_the_losses_ptolemy_cannot_take() {
         .collect();
     let all = losses.join("\n");
 
-    // the composite flag is sent, so no loss names it
-    assert!(!all.contains("composite"), "{all}");
+    assert!(all.contains("the class is composite"), "{all}");
     // a domain's description has a column the create route does not take
     assert!(all.contains("the description"), "{all}");
-    // the origin key cannot be said through the API
-    assert!(all.contains("origin_primary_key"), "{all}");
 }
 
 #[test]
@@ -352,13 +349,82 @@ fn a_relationship_class_names_two_datasets_and_the_key_between_them() {
     assert_eq!(class.name, "wells_inspections");
     assert_eq!(class.origin_dataset, "wells");
     assert_eq!(class.destination_dataset, "inspections");
+    assert_eq!(class.origin_primary_key, "OBJECTID");
     // the field on the destination side holding the origin's key
     assert_eq!(class.origin_foreign_key, "well_id");
+    assert_eq!(class.mapping, None);
     assert_eq!(class.cardinality, "one_to_many");
     assert_eq!(class.forward_label, "has inspections");
     assert_eq!(class.backward_label, "inspected well");
     // the fixture writes this one as composite, and the flag goes to ptolemy
     assert!(class.is_composite);
+}
+
+fn properties(
+    extracted: &Extracted,
+    table: &str,
+) -> Vec<serde_json::Map<String, serde_json::Value>> {
+    let relative = extracted.sidecar.dataset(table).unwrap().features.clone();
+    std::fs::read_to_string(extracted.directory.join(relative.unwrap()))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<verne_core::NewFeature>(line).unwrap())
+        .map(|feature| feature.properties)
+        .collect()
+}
+
+#[test]
+fn the_row_id_is_an_attribute_only_where_a_class_is_keyed_on_it() {
+    let extracted = extract();
+    assert_eq!(properties(&extracted, "wells")[0]["OBJECTID"], 1);
+    for plan in &extracted.sidecar.datasets {
+        let row_id = plan
+            .schema
+            .fields
+            .iter()
+            .find(|field| field.name == "OBJECTID");
+        assert_eq!(row_id.is_some(), plan.source_table == "wells");
+        if let Some(row_id) = row_id {
+            assert_eq!(row_id.field_type, "integer");
+            assert!(!row_id.required);
+        }
+    }
+    assert!(
+        properties(&extracted, "pads")
+            .iter()
+            .all(|row| !row.contains_key("OBJECTID"))
+    );
+}
+
+#[test]
+fn a_many_to_many_class_names_its_mapping_table_and_that_tables_keys() {
+    let extracted = extract_with(&["--many-to-many"]);
+    let class = extracted
+        .sidecar
+        .relationships
+        .iter()
+        .find(|class| class.name == "wells_crews")
+        .unwrap();
+    assert_eq!(class.cardinality, "many_to_many");
+    assert_eq!(class.origin_primary_key, "OBJECTID");
+    assert_eq!(class.origin_foreign_key, "well_ref");
+    assert_eq!(
+        class.mapping,
+        Some(NewRelationshipMapping {
+            dataset: "wells_crews".into(),
+            destination_primary_key: "crew_code".into(),
+            destination_foreign_key: "crew_ref".into(),
+        })
+    );
+    let pair = &properties(&extracted, "wells_crews")[0];
+    assert_eq!(
+        pair["well_ref"],
+        properties(&extracted, "wells")[0]["OBJECTID"]
+    );
+    assert_eq!(
+        pair["crew_ref"],
+        properties(&extracted, "crews")[0]["crew_code"]
+    );
 }
 
 /// An attachment relationship is not a class in ptolemy, and attachments are
@@ -557,6 +623,8 @@ fn every_column_reaches_the_schema_with_its_type() {
             ("logo", "string"),
             ("well_type", "integer"),
             ("drilled", "date"),
+            // the row id, because wells_inspections is keyed on it
+            ("OBJECTID", "integer"),
         ]
     );
     // the fixture's columns all take a null, so ptolemy is asked for nothing

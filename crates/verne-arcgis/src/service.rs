@@ -146,6 +146,7 @@ pub struct Field {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Domain {
     pub name: String,
+    pub source_name: String,
     pub kind: DomainKind,
 }
 
@@ -185,6 +186,7 @@ pub struct RelationshipEnd {
     pub composite: bool,
     /// The mapping table of an attributed or many-to-many class.
     pub relationship_table_id: Option<i64>,
+    pub key_field_in_relationship_table: Option<String>,
 }
 
 // ─── Raw JSON ───────────────────────────────────────────────────────
@@ -395,6 +397,8 @@ struct RawRelationship {
     composite: bool,
     #[serde(default)]
     relationship_table_id: Option<i64>,
+    #[serde(default)]
+    key_field_in_relationship_table: Option<String>,
 }
 
 // ─── Parsing ────────────────────────────────────────────────────────
@@ -454,6 +458,44 @@ pub struct ServiceHead {
     pub topology_layer_ids: Vec<i64>,
 }
 
+fn name_domains_apart(fields: &mut [Field], subtypes: &mut [Subtype]) {
+    let bound = fields
+        .iter_mut()
+        .filter_map(|field| Some((field.name.as_str(), field.domain.as_mut()?)));
+    let assigned = subtypes
+        .iter_mut()
+        .flat_map(|subtype| subtype.domains.iter_mut())
+        .map(|(field, domain)| (field.as_str(), domain));
+    let domains: Vec<(&str, &mut Domain)> = bound.chain(assigned).collect();
+    let source_names: Vec<String> = domains
+        .iter()
+        .map(|(_, domain)| domain.source_name.clone())
+        .collect();
+    let mut named: Vec<(Domain, String)> = Vec::new();
+    for (field, domain) in domains {
+        if let Some((_, name)) = named.iter().find(|(held, _)| held == domain) {
+            domain.name = name.clone();
+            continue;
+        }
+        let taken = |name: &String| named.iter().any(|(_, held)| held == name);
+        let source_name = &domain.source_name;
+        let name = if source_name.is_empty() || taken(source_name) {
+            let base = match source_name.as_str() {
+                "" => field,
+                source_name => source_name,
+            };
+            std::iter::once(base.to_string())
+                .chain((2..).map(|number| format!("{base} {number}")))
+                .find(|name| !source_names.contains(name) && !taken(name))
+                .expect("the numbers do not run out")
+        } else {
+            source_name.clone()
+        };
+        named.push((domain.clone(), name.clone()));
+        domain.name = name;
+    }
+}
+
 pub fn parse_layer(json: &serde_json::Value) -> Result<Layer, String> {
     let raw: RawLayer = serde_json::from_value(json.clone()).map_err(|error| error.to_string())?;
     let capabilities = raw
@@ -487,6 +529,9 @@ pub fn parse_layer(json: &serde_json::Value) -> Result<Layer, String> {
         });
     // an explicit null is how the API writes "none" here as well
     let drawing_info = raw.drawing_info.filter(|info| !info.is_null());
+    let mut fields: Vec<Field> = raw.fields.into_iter().map(field).collect();
+    let mut subtypes: Vec<Subtype> = raw.subtypes.into_iter().map(subtype).collect();
+    name_domains_apart(&mut fields, &mut subtypes);
     Ok(Layer {
         id: raw.id,
         kind: raw.kind.filter(|kind| !kind.is_empty()),
@@ -523,10 +568,10 @@ pub fn parse_layer(json: &serde_json::Value) -> Result<Layer, String> {
             .map(str::to_string),
         drawing_info,
         time_aware: raw.time_info.is_some_and(|info| !info.is_null()),
-        fields: raw.fields.into_iter().map(field).collect(),
+        fields,
         subtype_field: raw.subtype_field.filter(|name| !name.is_empty()),
         default_subtype_code: raw.default_subtype_code.filter(|code| !code.is_null()),
-        subtypes: raw.subtypes.into_iter().map(subtype).collect(),
+        subtypes,
         relationships: raw
             .relationships
             .into_iter()
@@ -539,6 +584,9 @@ pub fn parse_layer(json: &serde_json::Value) -> Result<Layer, String> {
                 key_field: held.key_field.filter(|name| !name.is_empty()),
                 composite: held.composite,
                 relationship_table_id: held.relationship_table_id,
+                key_field_in_relationship_table: held
+                    .key_field_in_relationship_table
+                    .filter(|name| !name.is_empty()),
             })
             .collect(),
         count: None,
@@ -700,8 +748,10 @@ fn domain(raw: RawDomain) -> Option<Domain> {
         }
         _ => return None,
     };
+    let source_name = raw.name.unwrap_or_default();
     Some(Domain {
-        name: raw.name.unwrap_or_default(),
+        name: source_name.clone(),
+        source_name,
         kind,
     })
 }

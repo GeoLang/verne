@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use mock::{Broken, DELTA_TOKEN, EDITOR_TOKEN, FoundBy, Ptolemy, dataset_id, with_rules};
-use verne_core::sidecar::{Action, SIDECAR_FILE, Sidecar};
+use verne_core::sidecar::{Action, AttachmentOp, NewAttachment, SIDECAR_FILE, Sidecar};
 
 const PIPE: &str = "00000000-0000-7000-8000-000000000001";
 
@@ -96,6 +96,36 @@ fn a_full_load_saves_the_dataset_ids_in_the_sidecar() {
     let output = verne_load(directory.path(), &ptolemy, EDITOR_TOKEN);
 
     assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        read_sidecar(directory.path()).ptolemy_dataset_ids,
+        BTreeMap::from([("pipes".to_string(), dataset_id("pipes"))])
+    );
+}
+
+#[test]
+fn a_refused_attachment_is_printed_and_the_dataset_ids_are_saved() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    write_extraction(directory.path(), false);
+    let mut sidecar = read_sidecar(directory.path());
+    sidecar.attachments = vec![AttachmentOp::Add(NewAttachment {
+        dataset: "pipes".into(),
+        feature_id: PIPE.into(),
+        name: "site.jpg".into(),
+        content_type: None,
+        file: "site.jpg".into(),
+        metadata: serde_json::json!({}),
+        created_by: "verne-cli test".into(),
+        global_id: None,
+    })];
+    std::fs::write(directory.path().join(SIDECAR_FILE), sidecar.to_json()).expect("the sidecar");
+    std::fs::write(directory.path().join("site.jpg"), vec![0; 2 * 1024 * 1024]).expect("the blob");
+    let ptolemy = with_rules(&[], Vec::new(), Vec::new());
+
+    let output = verne_load(directory.path(), &ptolemy, EDITOR_TOKEN);
+
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(printed.contains("site.jpg"), "{printed}");
     assert_eq!(
         read_sidecar(directory.path()).ptolemy_dataset_ids,
         BTreeMap::from([("pipes".to_string(), dataset_id("pipes"))])

@@ -3,11 +3,12 @@
 
 use geoplumb::elements::{
     Cardinality, DomainFieldType, DomainKind, FieldDomain, MergePolicy, RangeBound,
-    RelatedTableType, Relationship, SplitPolicy,
+    RelatedTableType, Relationship, RelationshipType, SplitPolicy,
 };
 use verne_core::{
-    ClassRead, Item, ItemKind, JudgedAttributeRule, Losses, NewDomain, NewTopologyRule, Target,
-    TopologyRuleKind, Verdict, judge_attribute_rule, ptolemy_domain,
+    COMPOSITE_LOSS, ClassRead, Item, ItemKind, JudgedAttributeRule, Losses, NewDomain,
+    NewRelationship, NewRelationshipMapping, NewTopologyRule, Target, TopologyRuleKind, Verdict,
+    generated_key_loss, judge_attribute_rule, ptolemy_domain,
 };
 
 use crate::features::{OriginalRef, date_time_text, original_reference};
@@ -593,7 +594,7 @@ pub fn attachment_item(scan: &Scan, relationship: &Relationship) -> Item {
 fn attachment_losses(table: Option<&Table>) -> Vec<String> {
     let mut losses = vec![
         "an attachment in ptolemy hangs off a feature on one branch, so it reaches the branch the load created and a second branch of the same dataset shows the feature without it".to_string(),
-        "ptolemy takes the bytes as base64 inside a JSON request body, and its request limit is 2 MB, so a blob much over 1.5 MB is refused rather than stored".to_string(),
+        "ptolemy takes the bytes as base64 inside a JSON request body of at most 32 MB, so a file over about 24 MB is not stored, and the load prints its name and continues".to_string(),
     ];
     // the columns beside the blob have no field on ptolemy's attachment, so
     // they reach the metadata JSON and stop there
@@ -1035,26 +1036,27 @@ fn domain_losses(domain: &FieldDomain, unbound: &[String]) -> Vec<String> {
     losses
 }
 
-/// A relationship class goes to ptolemy's relationship_classes. The table has
-/// more columns than the create route fills, so some of this stops at the API.
 fn relationships(scan: &Scan, items: &mut Vec<Item>) {
     // an attachment relationship is reported with its blob table instead
     items.extend(
         scan.relationships
             .iter()
             .filter(|held| !is_media(held))
-            .map(relationship_item),
+            .map(|relationship| relationship_item(scan, relationship)),
     );
 }
 
 /// The row for one relationship class. Only for a class that is not an
 /// attachment: a media class is reported with its blob table.
-pub fn relationship_item(relationship: &Relationship) -> Item {
+pub fn relationship_item(scan: &Scan, relationship: &Relationship) -> Item {
     Item::new(
         ROOT,
         ItemKind::Relationship,
         relationship_detail(relationship),
-        Verdict::with_losses(Target::Ptolemy, relationship_losses(relationship)),
+        match carried_relationship(scan, relationship) {
+            Ok(class) => Verdict::with_losses(Target::Ptolemy, relationship_losses(scan, &class)),
+            Err(reason) => Verdict::unsupported(reason),
+        },
     )
 }
 
@@ -1094,26 +1096,113 @@ fn relationship_detail(relationship: &Relationship) -> String {
     detail
 }
 
-fn relationship_losses(relationship: &Relationship) -> Vec<String> {
-    let mut losses = vec![
-        format!(
-            "the class keys the origin on {}, and ptolemy's create route takes only the destination key: origin_primary_key stays at its default of 'id', so the origin key cannot be said through the API",
-            relationship
-                .left_table_fields
-                .first()
-                .map(String::as_str)
-                .unwrap_or("its own key field")
+fn key_field(scan: &Scan, table_name: &str, key: Option<&String>) -> Result<String, String> {
+    let table = scan
+        .user_tables()
+        .find(|table| table.name == table_name)
+        .ok_or_else(|| {
+            format!(
+                "{table_name} is not one of the tables verne loads, and a relationship class in ptolemy needs a dataset for each of its tables"
+            )
+        })?;
+    let key = key.ok_or_else(|| format!("the class names no key field of {table_name}"))?;
+    table
+        .fields
+        .iter()
+        .filter(|field| field.kind != "Binary")
+        .map(|field| &field.name)
+        .chain(&table.definition.object_id_field)
+        .find(|name| name.eq_ignore_ascii_case(key))
+        .cloned()
+        .ok_or_else(|| {
+            format!("the class is keyed on {table_name}.{key}, which is not a field verne loads")
+        })
+}
+
+pub fn carried_relationship(
+    scan: &Scan,
+    relationship: &Relationship,
+) -> Result<NewRelationship, String> {
+    let origin = &relationship.left_table_name;
+    let destination = &relationship.right_table_name;
+    let destination_keys = &relationship.right_table_fields;
+    let (origin_foreign_key, mapping) = match (
+        &relationship.mapping_table_name,
+        relationship.right_mapping_table_fields.first(),
+    ) {
+        (None, None) => (
+            key_field(scan, destination, destination_keys.first())?,
+            None,
         ),
+        (Some(table), destination_foreign_key) => (
+            key_field(scan, table, relationship.left_mapping_table_fields.first())?,
+            Some(NewRelationshipMapping {
+                dataset: table.clone(),
+                destination_primary_key: key_field(scan, destination, destination_keys.first())?,
+                destination_foreign_key: key_field(scan, table, destination_foreign_key)?,
+            }),
+        ),
+        // geoplumb gives an attributed one to many class both keys as right_table_fields, and its mapping table has the name of the class
+        (None, Some(destination_foreign_key)) => {
+            let table = &relationship.name;
+            (
+                key_field(scan, table, destination_keys.first())?,
+                Some(NewRelationshipMapping {
+                    dataset: table.clone(),
+                    destination_primary_key: key_field(scan, destination, destination_keys.get(1))?,
+                    destination_foreign_key: key_field(scan, table, Some(destination_foreign_key))?,
+                }),
+            )
+        }
+    };
+    Ok(NewRelationship {
+        name: relationship.name.clone(),
+        origin_dataset: origin.clone(),
+        destination_dataset: destination.clone(),
+        origin_primary_key: key_field(scan, origin, relationship.left_table_fields.first())?,
+        origin_foreign_key,
+        mapping,
+        cardinality: match relationship.cardinality {
+            Cardinality::OneToOne => "one_to_one",
+            Cardinality::OneToMany => "one_to_many",
+            Cardinality::ManyToMany => "many_to_many",
+        }
+        .to_string(),
+        forward_label: relationship.forward_path_label.clone(),
+        backward_label: relationship.backward_path_label.clone(),
+        is_composite: relationship.relationship_type == RelationshipType::Composite,
+    })
+}
+
+pub fn row_id_key<'a>(scan: &Scan, table: &'a Table) -> Option<&'a str> {
+    let row_id = table.definition.object_id_field.as_deref()?;
+    scan.relationships
+        .iter()
+        .filter(|held| !is_media(held))
+        .filter_map(|relationship| carried_relationship(scan, relationship).ok())
+        .any(|class| class.is_keyed_on(&table.name, row_id))
+        .then_some(row_id)
+}
+
+fn relationship_losses(scan: &Scan, class: &NewRelationship) -> Vec<String> {
+    let mut losses = vec![
         "geoplumb's relationship model has no rules, key type or notification direction, so verne cannot say whether this class carries any of them".to_string(),
     ];
-    if relationship.cardinality == Cardinality::ManyToMany {
-        losses.push(format!(
-            "a many-to-many class relates through {}, and ptolemy relates through relationship_records keyed by feature id, so any attribute on the mapping table has nowhere to go",
-            relationship
-                .mapping_table_name
-                .as_deref()
-                .unwrap_or("an intermediate table")
-        ));
+    if class.is_composite {
+        losses.push(COMPOSITE_LOSS.to_string());
+    }
+    for table in scan.user_tables() {
+        let generated = [
+            &table.definition.object_id_field,
+            &table.definition.global_id_field,
+        ];
+        losses.extend(
+            generated
+                .into_iter()
+                .flatten()
+                .filter(|field| class.is_keyed_on(&table.name, field))
+                .map(|field| generated_key_loss(&table.name, field)),
+        );
     }
     losses
 }
@@ -1146,11 +1235,95 @@ fn system_tables(scan: &Scan, items: &mut Vec<Item>) {
 #[cfg(test)]
 mod tests {
     use geoplumb::elements::{
-        CodedValue, DomainFieldType, DomainKind, FieldDomain, MergePolicy, RangeBound,
-        RangeDateTime, SplitPolicy,
+        Cardinality, CodedValue, DomainFieldType, DomainKind, FieldDomain, MergePolicy, RangeBound,
+        RangeDateTime, RelatedTableType, Relationship, RelationshipType, SplitPolicy,
     };
+    use verne_core::NewRelationshipMapping;
 
-    use super::{carried_domain, domain_detail};
+    use super::{carried_domain, carried_relationship, domain_detail, row_id_key};
+    use crate::definition::Definition;
+    use crate::scan::{Field, Scan, Table, TableRole};
+
+    fn table(name: &str, fields: &[&str]) -> Table {
+        Table {
+            name: name.into(),
+            role: TableRole::User,
+            geometry: None,
+            srid: None,
+            crs: None,
+            features: 0,
+            catalog_id: None,
+            fields: fields
+                .iter()
+                .map(|field| Field {
+                    name: (*field).into(),
+                    alias: None,
+                    kind: "Integer".into(),
+                    domain: None,
+                    not_null: false,
+                })
+                .collect(),
+            definition: Definition {
+                object_id_field: Some("OBJECTID".into()),
+                ..Definition::default()
+            },
+            metadata: false,
+        }
+    }
+
+    fn attributed_one_to_many() -> Relationship {
+        Relationship {
+            name: "pads_wells".into(),
+            left_table_name: "pads".into(),
+            right_table_name: "wells".into(),
+            mapping_table_name: None,
+            left_table_fields: vec!["objectid".into()],
+            right_table_fields: vec!["pad_ref".into(), "well_no".into()],
+            left_mapping_table_fields: Vec::new(),
+            right_mapping_table_fields: vec!["well_ref".into()],
+            cardinality: Cardinality::OneToMany,
+            relationship_type: RelationshipType::Association,
+            related_table_type: RelatedTableType::Features,
+            forward_path_label: String::new(),
+            backward_path_label: String::new(),
+        }
+    }
+
+    #[test]
+    fn an_attributed_one_to_many_class_relates_through_its_own_table() {
+        let mut scan = Scan {
+            tables: vec![
+                table("pads", &["name"]),
+                table("wells", &["well_no"]),
+                table("pads_wells", &["pad_ref", "well_ref"]),
+            ],
+            relationships: vec![attributed_one_to_many()],
+            ..Scan::default()
+        };
+        let class = carried_relationship(&scan, &scan.relationships[0]).unwrap();
+        assert_eq!(class.origin_primary_key, "OBJECTID");
+        assert_eq!(class.origin_foreign_key, "pad_ref");
+        assert_eq!(
+            class.mapping,
+            Some(NewRelationshipMapping {
+                dataset: "pads_wells".into(),
+                destination_primary_key: "well_no".into(),
+                destination_foreign_key: "well_ref".into(),
+            })
+        );
+        assert_eq!(row_id_key(&scan, &scan.tables[0]), Some("OBJECTID"));
+        assert_eq!(row_id_key(&scan, &scan.tables[1]), None);
+
+        let mapping_table = scan.tables.pop().unwrap();
+        let refused = carried_relationship(&scan, &scan.relationships[0]).unwrap_err();
+        assert!(refused.contains("pads_wells is not one of"), "{refused}");
+        assert_eq!(row_id_key(&scan, &scan.tables[0]), None);
+
+        scan.tables.push(mapping_table);
+        scan.relationships[0].left_table_fields = vec!["pad_no".into()];
+        let refused = carried_relationship(&scan, &scan.relationships[0]).unwrap_err();
+        assert!(refused.contains("keyed on pads.pad_no"), "{refused}");
+    }
 
     fn domain(kind: DomainKind) -> FieldDomain {
         FieldDomain {

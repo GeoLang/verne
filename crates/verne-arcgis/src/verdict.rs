@@ -5,7 +5,8 @@
 //! expose and withhold.
 
 use verne_core::{
-    ClassRead, Item, ItemKind, JudgedAttributeRule, Losses, NewDomain, Target, Verdict,
+    COMPOSITE_LOSS, ClassRead, Item, ItemKind, JudgedAttributeRule, Losses, NewDomain,
+    NewRelationship, NewRelationshipMapping, Target, Verdict, generated_key_loss,
     judge_attribute_rule, ptolemy_domain,
 };
 
@@ -380,7 +381,13 @@ pub fn domain_item(layer: &Layer, domain: &Domain, users: &[String]) -> Item {
         ItemKind::AttributeSchema,
         domain_detail(domain, users),
         match carried_domain(layer, domain) {
-            Ok(carried) => Verdict::with_losses(Target::Ptolemy, domain_losses(layer, &carried)),
+            Ok(carried) => Verdict::with_losses(
+                Target::Ptolemy,
+                renamed_domain_loss(domain)
+                    .into_iter()
+                    .chain(domain_losses(layer, &carried))
+                    .collect(),
+            ),
             Err(reason) => Verdict::unsupported(format!("ptolemy refuses the domain: {reason}")),
         },
     )
@@ -388,6 +395,9 @@ pub fn domain_item(layer: &Layer, domain: &Domain, users: &[String]) -> Item {
 
 fn domain_detail(domain: &Domain, users: &[String]) -> String {
     let mut detail = format!("Domain \"{}\"", domain.name);
+    if domain.name != domain.source_name && !domain.source_name.is_empty() {
+        detail.push_str(&format!(", \"{}\" in the service", domain.source_name));
+    }
     match &domain.kind {
         DomainKind::Coded(values) if values.is_empty() => detail.push_str(", coded, no values"),
         DomainKind::Coded(values) => {
@@ -409,6 +419,22 @@ fn domain_detail(domain: &Domain, users: &[String]) -> String {
         detail.push_str(&format!(", used by {}", users.join(", ")));
     }
     detail
+}
+
+fn renamed_domain_loss(domain: &Domain) -> Option<String> {
+    if domain.name == domain.source_name {
+        return None;
+    }
+    Some(match domain.source_name.as_str() {
+        "" => format!(
+            "the service gives this domain no name, so it is created as {}",
+            domain.name
+        ),
+        source_name => format!(
+            "the layer has another domain called {source_name} with other values, and a dataset in ptolemy has one domain of each name, so this one is created as {}",
+            domain.name
+        ),
+    })
 }
 
 fn domain_losses(layer: &Layer, domain: &NewDomain) -> Vec<String> {
@@ -618,6 +644,7 @@ pub struct Pairing<'a> {
     /// or outside the one layer the operator's URL scoped verne to. ptolemy
     /// can hold neither.
     pub destination: Option<(&'a Layer, &'a RelationshipEnd)>,
+    pub mapping_table: Option<&'a Layer>,
 }
 
 /// Every relationship in the service, told once from its origin end.
@@ -639,6 +666,10 @@ pub fn pairings(service: &Service) -> Vec<Pairing<'_>> {
                 origin_layer: layer,
                 origin: end,
                 destination,
+                mapping_table: end
+                    .relationship_table_id
+                    .and_then(|id| service.layer(id))
+                    .filter(|layer| layer.queryable()),
             });
         }
     }
@@ -658,7 +689,12 @@ pub fn relationship_item(pairing: &Pairing<'_>) -> Item {
         ROOT,
         ItemKind::Relationship,
         relationship_detail(pairing),
-        Verdict::with_losses(Target::Ptolemy, relationship_losses(pairing)),
+        match carried_relationship(pairing, &|layer| layer.name.clone()) {
+            Ok(class) => {
+                Verdict::with_losses(Target::Ptolemy, relationship_losses(pairing, &class))
+            }
+            Err(reason) => Verdict::unsupported(reason),
+        },
     )
 }
 
@@ -703,27 +739,110 @@ fn relationship_detail(pairing: &Pairing<'_>) -> String {
     detail
 }
 
-fn relationship_losses(pairing: &Pairing<'_>) -> Vec<String> {
+fn key_field(layer: &Layer, key: &Option<String>) -> Result<String, String> {
+    if !layer.queryable() {
+        return Err(format!("{} is not a layer verne loads", layer.name));
+    }
+    let key = key
+        .as_deref()
+        .ok_or_else(|| format!("the service names no key field of {}", layer.name))?;
+    layer
+        .fields
+        .iter()
+        .filter(|field| carries_values(field))
+        .find(|field| field.name.eq_ignore_ascii_case(key))
+        .map(|field| field.name.clone())
+        .ok_or_else(|| {
+            format!(
+                "the class is keyed on {}.{key}, which is not a field verne loads",
+                layer.name
+            )
+        })
+}
+
+pub fn carried_relationship(
+    pairing: &Pairing<'_>,
+    dataset_name: &dyn Fn(&Layer) -> String,
+) -> Result<NewRelationship, String> {
     let origin = pairing.origin;
-    let mut losses = vec![
-        format!(
-            "the class keys the origin on {}, and ptolemy's create route takes only the destination key: origin_primary_key stays at its default of 'id', so the origin key cannot be said through the API",
-            origin
-                .key_field
-                .as_deref()
-                .unwrap_or("its own key field")
+    let Some((destination_layer, destination)) = pairing.destination else {
+        return Err(format!(
+            "{} relates to table id {}, which is not among the layers verne was pointed at, and a relationship class in ptolemy names two dataset ids",
+            origin.name, origin.related_table_id
+        ));
+    };
+    let cardinality = match origin.cardinality.as_str() {
+        "esriRelCardinalityOneToOne" => "one_to_one",
+        "esriRelCardinalityOneToMany" => "one_to_many",
+        "esriRelCardinalityManyToMany" => "many_to_many",
+        other => {
+            return Err(format!(
+                "the service states the cardinality as \"{other}\", which verne does not know, and guessing one would misstate the class"
+            ));
+        }
+    };
+    let origin_primary_key = key_field(pairing.origin_layer, &origin.key_field)?;
+    let destination_key = key_field(destination_layer, &destination.key_field)?;
+    let (origin_foreign_key, mapping) = match (pairing.mapping_table, origin.relationship_table_id)
+    {
+        (Some(table), _) => (
+            key_field(table, &origin.key_field_in_relationship_table)?,
+            Some(NewRelationshipMapping {
+                dataset: dataset_name(table),
+                destination_primary_key: destination_key,
+                destination_foreign_key: key_field(
+                    table,
+                    &destination.key_field_in_relationship_table,
+                )?,
+            }),
         ),
+        (None, Some(id)) => {
+            return Err(format!(
+                "the pairs are in the mapping table, table id {id}, which is not among the layers verne was pointed at, so its pairs are lost"
+            ));
+        }
+        (None, None) if cardinality == "many_to_many" => {
+            return Err(
+                "the pairs are in a mapping table the service does not name, so its pairs are lost"
+                    .into(),
+            );
+        }
+        (None, None) => (destination_key, None),
+    };
+    Ok(NewRelationship {
+        name: origin.name.clone(),
+        origin_dataset: dataset_name(pairing.origin_layer),
+        destination_dataset: dataset_name(destination_layer),
+        origin_primary_key,
+        origin_foreign_key,
+        mapping,
+        cardinality: cardinality.to_string(),
+        // the REST layer description carries no labels, and the report says so
+        forward_label: String::new(),
+        backward_label: String::new(),
+        is_composite: origin.composite,
+    })
+}
+
+fn relationship_losses(pairing: &Pairing<'_>, class: &NewRelationship) -> Vec<String> {
+    let mut losses = vec![
         "the layer's relationship description carries no forward or backward label and no rules, so ptolemy's labels are created empty and verne cannot say whether the class carries rules at all".to_string(),
     ];
-    if pairing.destination.is_none() {
-        losses.push(format!(
-            "the other side is table id {}, which is not among the layers verne was pointed at, and a relationship class in ptolemy names two dataset ids, so the class cannot be created",
-            origin.related_table_id
-        ));
+    if class.is_composite {
+        losses.push(COMPOSITE_LOSS.to_string());
     }
-    if origin.cardinality == "esriRelCardinalityManyToMany" {
-        losses.push(
-            "a many-to-many class relates through a mapping table, and ptolemy relates through relationship_records keyed by feature id, so any attribute on the mapping table has nowhere to go".to_string(),
+    let mut layers = vec![pairing.origin_layer];
+    layers.extend(pairing.destination.map(|(layer, _)| layer));
+    layers.extend(pairing.mapping_table);
+    // an origin related to itself is one layer
+    layers.dedup_by_key(|layer| layer.id);
+    for layer in layers {
+        losses.extend(
+            [&layer.object_id_field, &layer.global_id_field]
+                .into_iter()
+                .flatten()
+                .filter(|field| class.is_keyed_on(&layer.name, field))
+                .map(|field| generated_key_loss(&layer.name, field)),
         );
     }
     losses
@@ -741,7 +860,7 @@ pub fn attachment_item(layer: &Layer) -> Item {
             Target::Ptolemy,
             vec![
                 "an attachment in ptolemy hangs off a feature on one branch, so it reaches the branch the load created and a second branch of the same dataset shows the feature without it".to_string(),
-                "ptolemy takes the bytes as base64 inside a JSON request body, and its request limit is 2 MB, so a blob much over 1.5 MB is refused rather than stored".to_string(),
+                "ptolemy takes the bytes as base64 inside a JSON request body of at most 32 MB, so a file over about 24 MB is not stored, and the load prints its name and continues".to_string(),
                 "the service's attachment record can carry keywords and camera EXIF beside the bytes; ptolemy's attachment has no field for either, so they are written into its free-form metadata JSON, which nothing in the platform reads".to_string(),
             ],
         ),

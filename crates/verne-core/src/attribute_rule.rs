@@ -75,7 +75,7 @@ fn read_classes(
         .to_lowercase()
         .contains("featuresetbyrelationshipname")
     {
-        return Err("the expression names FeatureSetByRelationshipName, which finds related rows in ptolemy by feature id, and the rows loaded from ArcGIS relate by the origin's key field, so it would find none".into());
+        return Err("the expression names FeatureSetByRelationshipName, and verne cannot check that the relationship class it reads is one the load creates, so the rule could refuse every write".into());
     }
     let mut others = Vec::new();
     for name in program.feature_set_names() {

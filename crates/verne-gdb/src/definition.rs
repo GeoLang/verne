@@ -126,6 +126,8 @@ pub struct Definition {
     pub default_subtype: Option<String>,
     pub subtypes: Vec<Subtype>,
     pub dsid: Option<String>,
+    pub object_id_field: Option<String>,
+    pub global_id_field: Option<String>,
     pub attribute_rules: Vec<AttributeRule>,
 }
 
@@ -191,6 +193,8 @@ pub fn parse(xml: &str) -> Definition {
                     "DSID" if matches!(parent, "DEFeatureClassInfo" | "DETableInfo") => {
                         definition.dsid = some(value)
                     }
+                    "OIDFieldName" => definition.object_id_field = some(value),
+                    "GlobalIDFieldName" => definition.global_id_field = some(value),
                     "AttributeRule" => definition.attribute_rules.push(std::mem::take(&mut rule)),
                     "FieldName" if parent == "SubtypeFieldInfo" => field.name = value,
                     "DomainName" if parent == "SubtypeFieldInfo" => field.domain = some(value),

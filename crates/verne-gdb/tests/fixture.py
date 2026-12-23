@@ -11,9 +11,10 @@ bool is checked here, so a fixture that did not come out whole fails at the
 call that failed and not in a test three files away.
 
 With --breaking-rows, wells also has a row outside depth_range and a row that
-breaks the "Depth limit" constraint rule.
+breaks the "Depth limit" constraint rule. With --many-to-many, wells and crews
+are related through the mapping table wells_crews.
 
-usage: python3 fixture.py <path-to-create.gdb> [--breaking-rows]
+usage: python3 fixture.py <path-to-create.gdb> [--breaking-rows] [--many-to-many]
 """
 
 import os
@@ -26,7 +27,7 @@ from osgeo import gdal, ogr, osr
 gdal.UseExceptions()
 
 
-def build(path, breaking_rows):
+def build(path, breaking_rows, many_to_many):
     if os.path.exists(path):
         shutil.rmtree(path)
 
@@ -167,6 +168,8 @@ def build(path, breaking_rows):
     ds = None
 
     add_relationships(path)
+    if many_to_many:
+        add_many_to_many(path)
     patch_definitions(path)
     verify(path)
 
@@ -222,6 +225,34 @@ def add_relationships(path):
     media.SetRelatedTableType("media")
     ok(ds.AddRelationship(media), "add the wells_attach relationship")
 
+    ds = None
+
+
+def add_many_to_many(path):
+    ds = gdal.OpenEx(path, gdal.OF_VECTOR | gdal.OF_UPDATE)
+    crews = ds.CreateLayer("crews", None, ogr.wkbNone)
+    crews.CreateField(ogr.FieldDefn("crew_code", ogr.OFTString))
+    crew = ogr.Feature(crews.GetLayerDefn())
+    crew.SetField("crew_code", "C-7")
+    crews.CreateFeature(crew)
+    # GDAL writes the relationship and not its mapping table
+    pairs = ds.CreateLayer("wells_crews", None, ogr.wkbNone)
+    pairs.CreateField(ogr.FieldDefn("well_ref", ogr.OFTInteger))
+    pairs.CreateField(ogr.FieldDefn("crew_ref", ogr.OFTString))
+    pair = ogr.Feature(pairs.GetLayerDefn())
+    pair.SetField("well_ref", 1)
+    pair.SetField("crew_ref", "C-7")
+    pairs.CreateFeature(pair)
+    ds = None
+
+    ds = gdal.OpenEx(path, gdal.OF_VECTOR | gdal.OF_UPDATE)
+    worked = gdal.Relationship("wells_crews", "wells", "crews", gdal.GRC_MANY_TO_MANY)
+    worked.SetMappingTableName("wells_crews")
+    worked.SetLeftTableFields(["OBJECTID"])
+    worked.SetRightTableFields(["crew_code"])
+    worked.SetLeftMappingTableFields(["well_ref"])
+    worked.SetRightMappingTableFields(["crew_ref"])
+    ok(ds.AddRelationship(worked), "add the wells_crews relationship")
     ds = None
 
 
@@ -534,4 +565,8 @@ def verify(path):
 
 
 if __name__ == "__main__":
-    build(sys.argv[1], "--breaking-rows" in sys.argv[2:])
+    build(
+        sys.argv[1],
+        breaking_rows="--breaking-rows" in sys.argv[2:],
+        many_to_many="--many-to-many" in sys.argv[2:],
+    )

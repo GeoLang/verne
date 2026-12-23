@@ -81,6 +81,15 @@ impl Fake {
         self
     }
 
+    pub fn replacing(
+        mut self,
+        suffix: &str,
+        handler: impl Fn(&[(&str, String)]) -> Vec<u8> + 'static,
+    ) -> Self {
+        self.routes.retain(|(held, _)| held != suffix);
+        self.answering(suffix, handler)
+    }
+
     /// Every request made so far, shared with the fake, so a test can look at
     /// them after `open_with` has taken the box.
     pub fn calls(&self) -> Rc<RefCell<Vec<Call>>> {

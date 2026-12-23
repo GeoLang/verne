@@ -31,7 +31,7 @@ use crate::changes::{
 use crate::client::{Fetch, attachment_file, json, json_post};
 use crate::geometry::{EMPTY_GEOMETRY, EsriGeometry, Position};
 use crate::service::{Layer, text};
-use crate::verdict::{self, Pairing};
+use crate::verdict;
 use crate::{ArcgisError, ArcgisSource};
 
 /// The srid every dataset declares: what its geometry is by the time ptolemy
@@ -969,69 +969,20 @@ fn relationship_classes(
         .zip(plans)
         .map(|(layer, plan)| (layer.id, plan.dataset.name.as_str()))
         .collect();
+    let dataset_name = |layer: &Layer| names[&layer.id].to_string();
     let mut classes = Vec::new();
     for pairing in verdict::pairings(service) {
-        let item = verdict::relationship_item(&pairing);
-        match new_relationship(&pairing, &names) {
-            Ok(class) => {
-                placed.push((
-                    item,
-                    Placed::At(format!("relationship class {}", class.name)),
-                ));
-                classes.push(class);
-            }
-            Err(reason) => placed.push((item, Placed::Left(reason))),
-        }
+        // the class's own row says why it cannot be created
+        let Ok(class) = verdict::carried_relationship(&pairing, &dataset_name) else {
+            continue;
+        };
+        placed.push((
+            verdict::relationship_item(&pairing),
+            Placed::At(format!("relationship class {}", class.name)),
+        ));
+        classes.push(class);
     }
     classes
-}
-
-fn new_relationship(
-    pairing: &Pairing<'_>,
-    names: &BTreeMap<i64, &str>,
-) -> Result<NewRelationship, String> {
-    let origin = pairing.origin;
-    let Some((destination_layer, destination)) = &pairing.destination else {
-        return Err(format!(
-            "{} relates to table id {}, which is not among the layers verne was pointed at, and a relationship class in ptolemy names two dataset ids",
-            origin.name, origin.related_table_id
-        ));
-    };
-    let cardinality = match origin.cardinality.as_str() {
-        "esriRelCardinalityOneToOne" => "one_to_one",
-        "esriRelCardinalityOneToMany" => "one_to_many",
-        "esriRelCardinalityManyToMany" => "many_to_many",
-        other => {
-            return Err(format!(
-                "the service states the cardinality as \"{other}\", which verne does not know, and guessing one would misstate the class"
-            ));
-        }
-    };
-    // the key ptolemy wants is the one on the destination side that holds the
-    // origin's key, which is what the destination end's keyField names
-    let key = destination.key_field.clone().ok_or_else(|| {
-        format!(
-            "{} names no key field on its destination side, and ptolemy's class is keyed on one",
-            origin.name
-        )
-    })?;
-    Ok(NewRelationship {
-        name: origin.name.clone(),
-        origin_dataset: names
-            .get(&pairing.origin_layer.id)
-            .unwrap_or(&pairing.origin_layer.name.as_str())
-            .to_string(),
-        destination_dataset: names
-            .get(&destination_layer.id)
-            .unwrap_or(&destination_layer.name.as_str())
-            .to_string(),
-        origin_foreign_key: key,
-        cardinality: cardinality.to_string(),
-        // the REST layer description carries no labels, and the report says so
-        forward_label: String::new(),
-        backward_label: String::new(),
-        is_composite: origin.composite,
-    })
 }
 
 // ─── Features ───────────────────────────────────────────────────────

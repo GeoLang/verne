@@ -300,15 +300,54 @@ pub struct NewRelationship {
     pub name: String,
     pub origin_dataset: String,
     pub destination_dataset: String,
-    /// The field on the destination side holding the origin's key.
+    pub origin_primary_key: String,
+    /// The field holding the origin's key, on the destination or on the mapping dataset.
     pub origin_foreign_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<NewRelationshipMapping>,
     /// `one_to_one`, `one_to_many` or `many_to_many`.
     pub cardinality: String,
     pub forward_label: String,
     pub backward_label: String,
-    /// Composite: deleting an origin feature deletes what hangs off it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_composite: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewRelationshipMapping {
+    pub dataset: String,
+    pub destination_primary_key: String,
+    pub destination_foreign_key: String,
+}
+
+impl NewRelationship {
+    pub fn is_keyed_on(&self, dataset: &str, field: &str) -> bool {
+        let foreign_key_dataset = match &self.mapping {
+            Some(mapping) => &mapping.dataset,
+            None => &self.destination_dataset,
+        };
+        let mapped = self.mapping.iter().flat_map(|mapping| {
+            [
+                (&self.destination_dataset, &mapping.destination_primary_key),
+                (&mapping.dataset, &mapping.destination_foreign_key),
+            ]
+        });
+        [
+            (&self.origin_dataset, &self.origin_primary_key),
+            (foreign_key_dataset, &self.origin_foreign_key),
+        ]
+        .into_iter()
+        .chain(mapped)
+        .any(|(keyed_dataset, key)| keyed_dataset == dataset && key == field)
+    }
+}
+
+pub const COMPOSITE_LOSS: &str = "the class is composite, and ptolemy stores the flag but does not delete the related rows of a deleted origin row";
+
+pub fn generated_key_loss(dataset: &str, field: &str) -> String {
+    format!(
+        "the class is keyed on {dataset}.{field}, which ArcGIS fills in on every new row and ptolemy does not, so a feature created in ptolemy has no related features through this class until it is given a value"
+    )
 }
 
 /// One feature to insert: one `insert` operation of ptolemy's
@@ -466,8 +505,8 @@ pub struct DeleteAttachment {
 pub enum AttachmentOp {
     Add(NewAttachment),
     /// New bytes for an attachment already loaded. ptolemy has no update
-    /// route for one, so the loader deletes the copy this names and uploads
-    /// these bytes in its place, which is why the payload is an add's.
+    /// route for one, so the loader uploads these bytes and deletes the copy
+    /// this names, which is why the payload is an add's.
     Update(NewAttachment),
     Delete(DeleteAttachment),
 }

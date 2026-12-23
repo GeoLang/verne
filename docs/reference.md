@@ -123,8 +123,8 @@ A rule is unsupported, with the reason, when:
 - it references an external service
 - it passes `FeatureSetByName` something other than a string literal, or names a
   class the source does not have
-- it names `FeatureSetByRelationshipName`: ptolemy finds related rows by feature
-  id, and the loaded rows relate by the origin's key field
+- it names `FeatureSetByRelationshipName`: verne cannot check that the class it
+  reads is one the load creates
 - it has no Arcade, as a Data Reviewer check has none
 - ptolemy would refuse to create it, as it does a constraint or validation rule
   with no error message
@@ -172,6 +172,8 @@ does not see those domains in use and does not write them. GDAL reads all 10
 relationship classes and its GeoPackage writer keeps none. Verne reads the
 domains and relationship classes through geoplumb and the subtypes from the
 catalogue XML, and writes all three into `sidecar.json`.
+
+See [Relationship classes](#relationship-classes) for what a loaded class does.
 
 ## Feature services
 
@@ -391,8 +393,9 @@ geometry, filters or orders a FeatureSet, or reads its distinct values or
 statistics, only PostGIS can answer, so verne does not check that rule. The log
 says so, and ptolemy checks the rows when the load creates the rule. A rule that
 raises an error on a row breaks it, as in ptolemy. A geodatabase rule that reads
-`$feature.OBJECTID` does that on every row, because OBJECTID is the
-geodatabase's feature id and not a property. A disabled rule is not evaluated.
+`$feature.OBJECTID` does that on every row, unless a relationship class is keyed
+on it, because the row id is not a property otherwise. A disabled rule is not
+evaluated.
 
 A delta checks no rows. The load sends it to ptolemy's check first.
 
@@ -424,11 +427,45 @@ ptolemy mints its own attachment id and the extraction never sees it, so the
 global id is what a later delta pairs an edit on. A geodatabase extraction has
 none, and an edit to an attachment without one is reported as unpairable.
 
-ptolemy reads a feature attachment upload with axum's 2 MB default body limit,
-so a blob much over 1.5 MB is refused with 413 and the load stops, naming the
-route. For the same reason an insert over 1 MB is not written to the feature
-file. A geodatabase row that size stays in the GeoPackage, and the log names the
-rows and their sizes.
+ptolemy takes an attachment upload of at most 32 MB, which is a file of about
+24 MB as base64. A larger file is not sent: the load prints its name, feature and
+size, and continues. The load also continues after a 413 from a ptolemy with a
+lower limit. Any other refused upload stops the load.
+
+ptolemy reads a commit with axum's 2 MB default body limit, so an insert over
+1 MB is not written to the feature file. A geodatabase row that size stays in the
+GeoPackage, and the log names the rows and their sizes.
+
+### Relationship classes
+
+The load creates each class with its datasets, key fields, cardinality, labels and
+composite flag. ptolemy compares the key fields, so
+`GET /api/v1/features/{id}/related` lists the related features of a loaded
+feature, and a delta that changes a key moves the row to its new parent. The
+mapping table of a many-to-many or attributed class is loaded as a dataset of its
+own, and the class names it with its two key fields.
+
+A geodatabase's row id, `OBJECTID`, is not a field. It is loaded as an attribute
+only in a dataset that a class is keyed on by it. A feature service's object id
+is always loaded.
+
+A class is not created, and its report row says why, when one of its tables or
+its mapping table is not loaded, or when a key is not a field of its table.
+
+Lost, and named in the class's report row:
+
+- ptolemy does not delete the related rows of a deleted origin row, as ArcGIS
+  does for a composite class. It stores the flag.
+- ptolemy does not fill in an `OBJECTID` or a `GlobalID` key on a feature created
+  there, so that feature has no related features until the key is given a value.
+- Relationship rules. The labels of a feature service's class are also lost.
+
+### Domains
+
+ptolemy has one domain of each name per dataset. When a service layer has two
+different domains of one name, the second is created with a number after its name.
+A domain with no name is created with the name of its field. The report names each
+one, and a field stays bound to its own domain.
 
 For a domain bound directly to a field, the GeoPackage also keeps the domain's
 description and its split and merge policies, which ptolemy has no field for.
@@ -541,8 +578,9 @@ The dataset's `geometry_type` names only 2D shapes, and the report says so.
 On a delta, `verne load` finds each dataset by its saved id and commits to its
 `main` branch. It checks the whole delta, commits the operations and applies the attachment edits,
 see [Deltas](#deltas) for the check and the token it needs. An add is an upload. A
-replacement deletes the loaded copy and then uploads the new bytes, since
-ptolemy has no route that changes an attachment. The loader finds the loaded
+replacement uploads the new bytes and then deletes the loaded copy, since
+ptolemy has no route that changes an attachment. A replacement over ptolemy's
+size limit is printed and the loaded copy stays. The loader finds the loaded
 copy by name on the feature:
 
 - two attachments of that name on the feature: the edit is refused and printed

@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use mock::{Ptolemy, Seen, created};
 use verne_core::SourceDescription;
 use verne_core::sidecar::{
-    DatasetPlan, ExtractionLog, NewDataset, NewRelationship, NewSchema, Sidecar,
+    DatasetPlan, ExtractionLog, NewDataset, NewRelationship, NewRelationshipMapping, NewSchema,
+    Sidecar,
 };
 use verne_load::Loader;
 
@@ -66,14 +67,14 @@ fn dataset(name: &str) -> DatasetPlan {
     }
 }
 
-/// Two classes off one origin: the composite one, where deleting a well deletes
-/// its inspections, and a plain one where it does not.
 fn a_sidecar() -> Sidecar {
     let class = |name: &str, destination: &str, is_composite: bool| NewRelationship {
         name: name.to_string(),
         origin_dataset: "wells".into(),
         destination_dataset: destination.to_string(),
+        origin_primary_key: "well_no".into(),
         origin_foreign_key: "well_id".into(),
+        mapping: None,
         cardinality: "one_to_many".into(),
         forward_label: "has inspections".into(),
         backward_label: "inspected well".into(),
@@ -105,8 +106,6 @@ fn posted(ptolemy: &Ptolemy, name: &str) -> serde_json::Value {
         .unwrap_or_else(|| panic!("no {name} was created: {:#?}", ptolemy.calls()))
 }
 
-/// The source says a class cascades its deletes and ptolemy's create route
-/// takes that, so it goes in the body rather than being dropped.
 #[test]
 fn a_composite_class_is_created_composite() {
     let ptolemy = Ptolemy::answering(answer);
@@ -141,4 +140,38 @@ fn a_plain_class_says_it_is_not_composite() {
 
     let plain = posted(&ptolemy, "wells_pads");
     assert_eq!(plain["is_composite"], false, "{plain}");
+}
+
+#[test]
+fn a_mapped_class_is_created_with_its_keys_and_the_mapping_datasets_id() {
+    let ptolemy = Ptolemy::answering(answer);
+    let directory = tempfile::tempdir().expect("tempdir");
+    let mut sidecar = a_sidecar();
+    let class = &mut sidecar.relationships[0];
+    class.cardinality = "many_to_many".into();
+    class.mapping = Some(NewRelationshipMapping {
+        dataset: "pads".into(),
+        destination_primary_key: "inspection_no".into(),
+        destination_foreign_key: "inspection_id".into(),
+    });
+
+    Loader::new(&ptolemy.url, "a-token")
+        .expect("the URL is one ptolemy could be at")
+        .load(&sidecar, directory.path())
+        .expect("the sidecar loads");
+
+    let mapped = posted(&ptolemy, "wells_inspections");
+    assert_eq!(mapped["origin_primary_key"], "well_no", "{mapped}");
+    assert_eq!(mapped["origin_foreign_key"], "well_id", "{mapped}");
+    assert_eq!(
+        mapped["mapping"],
+        serde_json::json!({
+            "dataset_id": PADS,
+            "destination_primary_key": "inspection_no",
+            "destination_foreign_key": "inspection_id"
+        })
+    );
+    // ptolemy refuses a body with an unknown field and reads a missing mapping as none
+    let plain = posted(&ptolemy, "wells_pads");
+    assert_eq!(plain.get("mapping"), None, "{plain}");
 }

@@ -8,7 +8,7 @@ use std::path::Path;
 use common::{Fake, ROOT, added, logs_table, service_root, wells_drawing_info, wells_layer};
 use serde_json::json;
 use verne_arcgis::{ArcgisSource, Extraction};
-use verne_core::{Action, ItemKind, NewFeature};
+use verne_core::{Action, ItemKind, NewFeature, NewRelationshipMapping};
 
 const OPERATOR: &str = "verne-arcgis test";
 
@@ -129,9 +129,13 @@ fn attachment_infos() -> serde_json::Value {
 
 /// The layer lists attachments one feature at a time.
 fn fake() -> Fake {
+    fake_with_wells(wells_layer())
+}
+
+fn fake_with_wells(wells: serde_json::Value) -> Fake {
     Fake::new()
         .json("", service_root())
-        .json("/0", wells_layer())
+        .json("/0", wells)
         .json("/1", logs_table())
         .answering("/0/query", wells_pages)
         .answering("/1/query", logs_pages)
@@ -388,6 +392,92 @@ fn the_domains_hold_the_coded_values_and_the_range() {
 }
 
 #[test]
+fn different_domains_of_one_name_stay_apart_and_the_log_names_them() {
+    let coded = |field: &str, name: Option<&str>, code: i64| {
+        json!({
+            "name": field,
+            "type": "esriFieldTypeInteger",
+            "domain": {
+                "type": "codedValue",
+                "name": name,
+                "codedValues": [{ "name": "Only", "code": code }]
+            }
+        })
+    };
+    let mut layer = wells_layer();
+    layer["fields"].as_array_mut().expect("the fields").extend([
+        coded("casing", Some("StatusCodes"), 10),
+        coded("lining", Some("StatusCodes"), 10),
+        coded("cap", Some("StatusCodes 2"), 20),
+        coded("pump", None, 30),
+        coded("motor", None, 40),
+    ]);
+    layer["subtypes"][0]["domains"]["depth"]["range"] = json!([0, 100]);
+
+    let (extraction, _directory) = run(fake_with_wells(layer));
+
+    let wells = extraction
+        .sidecar
+        .dataset("Wells")
+        .expect("the point layer");
+    let bound = |field: &str| {
+        let column = wells
+            .schema
+            .fields
+            .iter()
+            .find(|column| column.name == field)
+            .expect("the column");
+        column.domain.clone().expect("a bound domain")
+    };
+    assert_eq!(bound("status"), "StatusCodes");
+    assert_eq!(bound("casing"), "StatusCodes 3");
+    assert_eq!(bound("lining"), "StatusCodes 3");
+    assert_eq!(bound("cap"), "StatusCodes 2");
+    assert_eq!(bound("pump"), "pump");
+    assert_eq!(bound("motor"), "motor");
+    assert_eq!(bound("depth"), "DepthRange");
+    assert_eq!(
+        wells.subtypes[0].domain_assignments["depth"],
+        "DepthRange 2"
+    );
+    let domain = |name: &str| {
+        let mut named = wells.domains.iter().filter(|domain| domain.name == name);
+        let found = named.next().unwrap_or_else(|| panic!("no domain {name}"));
+        assert!(named.next().is_none(), "two domains {name}");
+        found
+    };
+    for (name, code) in [
+        ("StatusCodes 3", 10),
+        ("StatusCodes 2", 20),
+        ("pump", 30),
+        ("motor", 40),
+    ] {
+        assert_eq!(
+            domain(name).coded_values,
+            Some(json!([{ "code": code, "name": "Only" }]))
+        );
+    }
+    assert_eq!(domain("DepthRange").range_max, Some(5000.0));
+    assert_eq!(domain("DepthRange 2").range_max, Some(100.0));
+
+    let losses = |detail: &str| {
+        let entry = extraction
+            .sidecar
+            .log
+            .entries
+            .iter()
+            .find(|entry| entry.detail.starts_with(detail))
+            .unwrap_or_else(|| panic!("no entry {detail}"));
+        match &entry.action {
+            Action::CarriedWithLoss { losses } => losses.join("; "),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(losses("Domain \"StatusCodes 3\"").contains("another domain called StatusCodes"));
+    assert!(losses("Domain \"pump\"").contains("no name"));
+}
+
+#[test]
 fn the_subtype_names_its_domain_and_leaves_the_id_to_the_loader() {
     let (extraction, _directory) = run(fake());
     let wells = extraction
@@ -416,13 +506,74 @@ fn the_relationship_is_keyed_on_the_column_the_table_side_names() {
     assert_eq!(class.origin_dataset, "Wells");
     assert_eq!(class.destination_dataset, "Logs");
     assert_eq!(class.cardinality, "one_to_many");
+    assert_eq!(class.origin_primary_key, "objectid");
     // the destination end's keyField, not the origin's
     assert_eq!(class.origin_foreign_key, "well_id");
+    assert_eq!(class.mapping, None);
     // the REST layer description carries no labels
     assert!(class.forward_label.is_empty());
     assert!(class.backward_label.is_empty());
     // the service states this one as composite, and the flag goes to ptolemy
     assert!(class.is_composite);
+}
+
+#[test]
+fn a_mapped_relationship_names_its_mapping_dataset_and_both_of_its_keys() {
+    let (mut wells, mut logs) = (wells_layer(), logs_table());
+    for (layer, key_in_mapping) in [(&mut wells, "WELL_REF"), (&mut logs, "log_ref")] {
+        let end = &mut layer["relationships"][0];
+        end["cardinality"] = json!("esriRelCardinalityManyToMany");
+        end["relationshipTableId"] = json!(2);
+        end["keyFieldInRelationshipTable"] = json!(key_in_mapping);
+    }
+    let mut root = service_root();
+    // two tables called Logs, so the mapping dataset is created under another name
+    root["tables"] = json!([{ "id": 1, "name": "Logs" }, { "id": 2, "name": "Logs" }]);
+    let mapping_table = json!({
+        "id": 2,
+        "name": "Logs",
+        "objectIdField": "rid",
+        "fields": [
+            { "name": "rid", "type": "esriFieldTypeOID" },
+            { "name": "well_ref", "type": "esriFieldTypeInteger" },
+            { "name": "log_ref", "type": "esriFieldTypeInteger" }
+        ]
+    });
+    let fake = Fake::new()
+        .json("", root)
+        .json("/0", wells)
+        .json("/1", logs)
+        .json("/2", mapping_table)
+        .answering("/0/query", wells_pages)
+        .answering("/1/query", logs_pages)
+        .json(
+            "/2/query",
+            json!({
+                "count": 1,
+                "features": [{ "attributes": { "rid": 1, "well_ref": 1, "log_ref": 2 } }]
+            }),
+        )
+        .json("/0/1/attachments", json!({ "attachmentInfos": [] }))
+        .json("/0/2/attachments", json!({ "attachmentInfos": [] }))
+        .json("/0/3/attachments", json!({ "attachmentInfos": [] }));
+    let (extraction, directory) = run(fake);
+
+    let class = &extraction.sidecar.relationships[0];
+    assert_eq!(class.cardinality, "many_to_many");
+    assert_eq!(class.origin_primary_key, "objectid");
+    assert_eq!(class.origin_foreign_key, "well_ref");
+    assert_eq!(
+        class.mapping,
+        Some(NewRelationshipMapping {
+            dataset: "Logs 2".into(),
+            destination_primary_key: "well_id".into(),
+            destination_foreign_key: "log_ref".into(),
+        })
+    );
+    let mapping = extraction.sidecar.dataset("Logs 2").unwrap();
+    let pairs = features(directory.path(), mapping.features.as_deref().unwrap());
+    assert_eq!(pairs[0].properties["well_ref"], 1);
+    assert_eq!(pairs[0].properties["log_ref"], 2);
 }
 
 #[test]

@@ -13,7 +13,6 @@ verne-core = { path = "../verne-core" }
 # rather than the system OpenSSL
 reqwest = { version = "0.13", default-features = false, features = [
     "blocking",
-    "json",
     "rustls",
 ] }
 # ptolemy takes an attachment's bytes as base64 in the JSON body

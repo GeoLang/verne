@@ -2,8 +2,8 @@
 //!
 //! The live test is where a request shape is held against the real API, and a
 //! mock cannot do that job. What is under test here is verne's own: ptolemy has
-//! no route that changes an attachment, so a replacement is a delete and an
-//! upload, and the order of those two is the whole contract. A socket is the
+//! no route that changes an attachment, so a replacement is an upload and a
+//! delete, and the order of those two is the whole contract. A socket is the
 //! only place that order can be seen, so this one answers on one.
 //!
 //! Every route the loader touches is scripted, and a route it asks for that is
@@ -15,13 +15,13 @@ mod mock;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use mock::{Ptolemy, Seen, created, no_content, ok};
+use mock::{Ptolemy, Seen, created, no_content, ok, refused};
 use verne_core::SourceDescription;
 use verne_core::sidecar::{
     AttachmentOp, DatasetPlan, DeleteAttachment, ExtractionLog, NewAttachment, NewDataset,
     NewSchema, Sidecar,
 };
-use verne_load::Loader;
+use verne_load::{LoadError, Loader};
 
 /// The ids the scripted ptolemy hands out, so an assertion can name them.
 const DATASET: &str = "11111111-1111-1111-1111-111111111111";
@@ -46,6 +46,20 @@ fn holding(held: &[(&str, &str)]) -> Ptolemy {
     );
     let uploads = Mutex::new(0usize);
     Ptolemy::answering(move |request| answer(request, &attachments, &uploads))
+}
+
+fn refusing_uploads(held: &'static [(&str, &str)], status: &'static str) -> Ptolemy {
+    let attachments = Mutex::new(
+        held.iter()
+            .map(|(id, name)| ((*id).to_string(), (*name).to_string()))
+            .collect(),
+    );
+    Ptolemy::answering(move |request| {
+        if request.method == "POST" && request.path.ends_with("/attachments") {
+            return refused(status, "the upload is refused");
+        }
+        answer(request, &attachments, &Mutex::new(0))
+    })
 }
 
 /// What each route answers, and what it does to the attachments held.
@@ -178,11 +192,8 @@ fn load(ptolemy: &Ptolemy, sidecar: &Sidecar, directory: &tempfile::TempDir) -> 
 
 // ─── The tests ───────────────────────────────────────────────────────
 
-/// A replacement is the loaded copy deleted and the new bytes uploaded, in that
-/// order. The other order would leave two attachments of one name on the feature
-/// with nothing to tell them apart, and the next delta pairs on that name.
 #[test]
-fn a_replacement_deletes_the_loaded_copy_before_uploading_the_new_bytes() {
+fn a_replacement_uploads_the_new_bytes_before_deleting_the_loaded_copy() {
     let ptolemy = holding(&[(LOADED, "photo.png")]);
     let (sidecar, directory) = a_delta(vec![replacement("photo.png")]);
 
@@ -200,11 +211,11 @@ fn a_replacement_deletes_the_loaded_copy_before_uploading_the_new_bytes() {
             // the loaded copy is found by name, because ptolemy minted its id
             // and no extraction ever saw one
             ("GET".to_string(), listing.clone()),
+            ("POST".to_string(), listing.clone()),
             (
                 "DELETE".to_string(),
                 format!("/api/v1/attachments/{LOADED}")
             ),
-            ("POST".to_string(), listing.clone()),
         ],
         "{:#?}",
         ptolemy.calls()
@@ -221,6 +232,67 @@ fn a_replacement_deletes_the_loaded_copy_before_uploading_the_new_bytes() {
     assert_eq!(loaded.attachment_ops.added, 0);
     assert!(loaded.attachment_ops.unmatched.is_empty());
     assert_eq!(loaded.attachments["photo.png"], "uploaded-1");
+}
+
+fn deletes(ptolemy: &Ptolemy) -> usize {
+    ptolemy
+        .calls()
+        .iter()
+        .filter(|(method, _)| method == "DELETE")
+        .count()
+}
+
+#[test]
+fn a_replacement_too_large_for_ptolemy_is_recorded_and_the_loaded_copy_stays() {
+    let ptolemy = refusing_uploads(&[(LOADED, "photo.png")], "413 Payload Too Large");
+    let (sidecar, directory) = a_delta(vec![replacement("photo.png")]);
+
+    let loaded = load(&ptolemy, &sidecar, &directory);
+
+    assert_eq!(deletes(&ptolemy), 0, "{:#?}", ptolemy.calls());
+    assert_eq!(loaded.attachment_ops.replaced, 0);
+    let [refused] = loaded.attachment_ops.unmatched.as_slice() else {
+        panic!("{:#?}", loaded.attachment_ops);
+    };
+    assert!(
+        refused.contains("photo.png") && refused.contains("the upload is refused"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_replacement_over_the_upload_limit_is_not_sent_and_the_loaded_copy_stays() {
+    let ptolemy = holding(&[(LOADED, "photo.png")]);
+    let (sidecar, directory) = a_delta(vec![replacement("photo.png")]);
+    std::fs::write(
+        directory.path().join("attachments/Wells/0-photo.png"),
+        vec![0; 24 * 1024 * 1024],
+    )
+    .expect("the blob");
+
+    let loaded = load(&ptolemy, &sidecar, &directory);
+
+    assert!(ptolemy.matching("POST", "/attachments").is_empty());
+    assert_eq!(deletes(&ptolemy), 0, "{:#?}", ptolemy.calls());
+    assert_eq!(loaded.attachment_ops.replaced, 0);
+    assert_eq!(loaded.attachment_ops.unmatched.len(), 1);
+}
+
+#[test]
+fn any_other_refused_upload_stops_the_load_and_the_loaded_copy_stays() {
+    let ptolemy = refusing_uploads(&[(LOADED, "photo.png")], "403 Forbidden");
+    let (sidecar, directory) = a_delta(vec![replacement("photo.png")]);
+
+    let error = Loader::new(&ptolemy.url, "a-token")
+        .expect("the URL is one ptolemy could be at")
+        .load(&sidecar, directory.path())
+        .expect_err("the upload is refused");
+
+    assert!(
+        matches!(error, LoadError::Refused { status: 403, .. }),
+        "{error}"
+    );
+    assert_eq!(deletes(&ptolemy), 0, "{:#?}", ptolemy.calls());
 }
 
 #[test]

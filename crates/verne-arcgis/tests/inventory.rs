@@ -10,10 +10,14 @@ use verne_core::{Item, ItemKind, Outcome, Source, Verdict};
 
 /// The fixture service, ready to open.
 fn fake() -> Fake {
+    fake_with(wells_layer(), logs_table())
+}
+
+fn fake_with(wells: serde_json::Value, logs: serde_json::Value) -> Fake {
     Fake::new()
         .json("", service_root())
-        .json("/0", wells_layer())
-        .json("/1", logs_table())
+        .json("/0", wells)
+        .json("/1", logs)
         // the count is asked for as a count, not as a page verne counts itself
         .answering("/0/query", |params| {
             assert_eq!(
@@ -31,7 +35,11 @@ fn fake() -> Fake {
 
 /// Every fixture goes through here, so the invariants hold for all of them.
 fn inventory() -> Vec<Item> {
-    let source = ArcgisSource::open_with(Box::new(fake()), ROOT).expect("the fixture opens");
+    inventory_of(fake())
+}
+
+fn inventory_of(fake: Fake) -> Vec<Item> {
+    let source = ArcgisSource::open_with(Box::new(fake), ROOT).expect("the fixture opens");
     let items = source.inventory().expect("the fixture inventories");
     for item in &items {
         match &item.verdict {
@@ -236,11 +244,45 @@ fn the_relationship_is_told_once_from_its_origin_end() {
         "wells_logs: Wells.objectid -> Logs.well_id, one to many, composite"
     );
     let shortfall = class.verdict.shortfall();
-    // the flag reaches ptolemy, so the shortfall no longer names it
-    assert!(!shortfall.contains("composite"), "{shortfall}");
+    assert!(
+        shortfall.contains("does not delete the related rows"),
+        "{shortfall}"
+    );
     assert!(
         shortfall.contains("no forward or backward label"),
         "{shortfall}"
+    );
+    assert!(
+        shortfall.contains("keyed on Wells.objectid, which ArcGIS fills in"),
+        "{shortfall}"
+    );
+    assert!(!shortfall.contains("Logs.well_id"), "{shortfall}");
+}
+
+#[test]
+fn a_many_to_many_relationship_without_its_mapping_table_is_not_carried() {
+    let reason = |mapping_table: serde_json::Value| {
+        let (mut wells, mut logs) = (wells_layer(), logs_table());
+        for layer in [&mut wells, &mut logs] {
+            let end = &mut layer["relationships"][0];
+            end["cardinality"] = json!("esriRelCardinalityManyToMany");
+            end["relationshipTableId"] = mapping_table.clone();
+        }
+        let items = inventory_of(fake_with(wells, logs));
+        let verdict = &only(&items, ItemKind::Relationship).verdict;
+        assert_eq!(verdict.outcome(), Outcome::Unsupported);
+        verdict.shortfall()
+    };
+
+    let outside = reason(json!(7));
+    assert!(outside.contains("table id 7"), "{outside}");
+    assert!(outside.contains("its pairs are lost"), "{outside}");
+    let unnamed = reason(json!(null));
+    assert!(unnamed.contains("the service does not name"), "{unnamed}");
+    let without_keys = reason(json!(1));
+    assert!(
+        without_keys.contains("names no key field of Logs"),
+        "{without_keys}"
     );
 }
 

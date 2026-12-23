@@ -251,9 +251,9 @@ A rule is not carried, with a row giving the reason, when:
 - a `FeatureSetByName` argument is not a string literal, or its literal
   matches no class the extraction writes,
 - `Type` is a value other than the three above,
-- it names `FeatureSetByRelationshipName`. Ptolemy joins on the origin's
-  `origin_primary_key`, which its create route leaves at the feature id, and
-  the loaded rows hold the origin's own key, so the rule would find no rows,
+- it names `FeatureSetByRelationshipName`. Verne cannot check that the
+  relationship class it reads is one the load creates, and Ptolemy refuses every
+  write that runs a rule naming a class it does not have,
 - Ptolemy's create route would refuse it: a constraint or validation rule with
   no error message, a batch constraint, or a rule that is neither batch nor
   triggered,

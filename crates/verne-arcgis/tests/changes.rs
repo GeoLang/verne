@@ -712,6 +712,34 @@ fn a_delta_with_recorded_generations_rides_extract_changes() {
 /// walks through are ExportChanges, ExportAttachments and then Completed with
 /// the result URL filled in.
 #[test]
+fn a_changed_row_keeps_its_row_id_and_carries_its_new_parent_key() {
+    let full = tempfile::tempdir().expect("tempdir");
+    let delta = tempfile::tempdir().expect("tempdir");
+    extract_full(full.path());
+    let moved = json!({ "attributes": { "objectid": 2, "well_id": 2, "note": "second" } });
+    let mut file = window_with(Vec::new());
+    file["edits"][1]["features"]["updates"] = json!([moved]);
+    let fake = changed_file_fake(file).replacing("/1/query", move |params| {
+        match param(params, "objectIds") {
+            Some("2") => serde_json::to_vec(&json!({ "features": [moved] })).unwrap(),
+            _ => logs_pages(params),
+        }
+    });
+    ArcgisSource::open_with(Box::new(fake), ROOT)
+        .expect("the fixture opens")
+        .extract_since(delta.path(), OPERATOR, full.path())
+        .expect("the delta extraction runs");
+
+    let written = ops(delta.path(), "features/Logs.ndjson");
+    let [FeatureOp::Update(update)] = written.as_slice() else {
+        panic!("one update: {written:#?}");
+    };
+    let properties = update.properties.as_ref().unwrap();
+    assert_eq!(properties["objectid"], 2);
+    assert_eq!(properties["well_id"], 2);
+}
+
+#[test]
 fn a_running_job_is_polled_until_it_answers_completed() {
     let full = tempfile::tempdir().expect("tempdir");
     let delta = tempfile::tempdir().expect("tempdir");

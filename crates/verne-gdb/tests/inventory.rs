@@ -199,7 +199,7 @@ fn a_range_domain_carries_both_bounds() {
 }
 
 #[test]
-fn a_composite_relationship_no_longer_names_the_cascade_as_a_loss() {
+fn a_relationship_names_what_ptolemy_does_not_do_with_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let items = inventory(&fixture(dir.path()));
 
@@ -217,12 +217,21 @@ fn a_composite_relationship_no_longer_names_the_cascade_as_a_loss() {
         "{}",
         related.detail
     );
-    // the detail still says which kind it is, and the flag now reaches ptolemy
     assert!(related.detail.contains("composite"), "{}", related.detail);
     assert_eq!(related.verdict.outcome(), Outcome::Approximated);
     let shortfall = related.verdict.shortfall();
-    assert!(!shortfall.contains("composite"), "{shortfall}");
-    assert!(shortfall.contains("origin_primary_key"), "{shortfall}");
+    assert!(
+        shortfall.contains("does not delete the related rows"),
+        "{shortfall}"
+    );
+    assert!(
+        shortfall.contains("keyed on wells.OBJECTID, which ArcGIS fills in"),
+        "{shortfall}"
+    );
+    assert!(
+        !shortfall.contains("keyed on inspections.well_id"),
+        "{shortfall}"
+    );
 }
 
 #[test]

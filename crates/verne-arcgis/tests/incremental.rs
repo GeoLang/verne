@@ -386,6 +386,32 @@ fn an_unchanged_table_is_an_empty_delta_with_its_rows_counted() {
     assert!(counted, "{:#?}", extraction.sidecar.log.entries);
 }
 
+#[test]
+fn a_child_row_that_moved_to_another_parent_is_updated_with_its_new_key() {
+    let full = tempfile::tempdir().expect("tempdir");
+    let delta = tempfile::tempdir().expect("tempdir");
+    extract_full(full.path());
+    let moved = changed_fake().replacing("/1/query", |params| {
+        let mut page: serde_json::Value = serde_json::from_slice(&logs_pages(params)).unwrap();
+        if let Some(row) = page.pointer_mut("/features/1/attributes") {
+            row["well_id"] = json!(2);
+        }
+        serde_json::to_vec(&page).unwrap()
+    });
+    ArcgisSource::open_with(Box::new(moved), ROOT)
+        .expect("the fixture opens")
+        .extract_since(delta.path(), OPERATOR, full.path())
+        .expect("the delta extraction runs");
+
+    let written = ops(delta.path(), "features/Logs.ndjson");
+    let [FeatureOp::Update(update)] = written.as_slice() else {
+        panic!("one update: {written:#?}");
+    };
+    let properties = update.properties.as_ref().unwrap();
+    assert_eq!(properties["objectid"], 2);
+    assert_eq!(properties["well_id"], 2);
+}
+
 /// The relationship classes and the style were created when the full extraction
 /// was loaded, and a delta does not repeat either. The log says where both
 /// stand.

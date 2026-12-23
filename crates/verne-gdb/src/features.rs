@@ -116,7 +116,8 @@ pub fn write(
             .iter()
             .find(|held| held.feature_table == *table)
             .map(|held| held.feature_key.as_str());
-        let (file, minted) = write_table(source, scanned, directory, key_field)?;
+        let row_id = verdict::row_id_key(scan, scanned);
+        let (file, minted) = write_table(source, scanned, directory, row_id, key_field)?;
         if let Some(minted) = minted {
             keys.insert((*table).to_string(), minted);
         }
@@ -259,6 +260,7 @@ fn write_table(
     source: &Geodatabase,
     table: &Table,
     directory: &Path,
+    row_id: Option<&str>,
     key_field: Option<&str>,
 ) -> Result<(FeatureFile, Option<BTreeMap<String, String>>), GdbError> {
     let stored = open_table(source, &table.name)?;
@@ -354,6 +356,9 @@ fn write_table(
             if let Some(value) = json_value(&row.values[*index], declared) {
                 properties.insert((*name).to_string(), value);
             }
+        }
+        if let Some(row_id) = row_id {
+            properties.insert(row_id.to_string(), row.object_id.into());
         }
         let (native_hex, native_srid, native_crs_wkt) = match (native, &original_ref) {
             (Some(hex), Some(OriginalRef::Code(code))) => (Some(hex), Some(*code), None),

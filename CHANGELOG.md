@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- 2026-12-23: relationship classes are loaded with both keys and their mapping
+  table, so ptolemy lists related features after a load and after a delta.
+- 2026-12-23: a geodatabase's OBJECTID is loaded as an attribute in a dataset that
+  a relationship class is keyed on by it.
 - 2026-12-22: geodatabase and feature service attribute rules, and geodatabase
   topology rules, are read, reported one by one and written to the sidecar.
 - 2026-12-22: a full extraction checks every row against ptolemy's column types,
@@ -22,6 +26,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- 2026-12-23: a relationship class whose mapping table or key field is not loaded
+  is reported as unsupported and not created.
 - 2026-12-23: a full load saves the ptolemy dataset ids in the extraction's
   `sidecar.json`, and a delta finds its datasets by those ids instead of by name. A
   delta without them fails before its first request and says to run a full load.
@@ -30,6 +36,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- 2026-12-23: an attachment over ptolemy's 32 MB upload limit, a file of about 24
+  MB, is printed and not sent, and the load continues, so the rules are created
+  and the dataset ids are saved.
+- 2026-12-23: a delta uploads the new copy of a replaced attachment before it
+  deletes the old one.
+- 2026-12-23: two different domains of one name on a service layer, or with no
+  name, are created as separate domains, and the report names them.
 - 2026-12-22: `&`, `<`, `>`, character references and the spaces beside them are
   kept in KML names and links. They were dropped.
 - 2026-12-22: the codes of an integer or float domain are JSON numbers and a date

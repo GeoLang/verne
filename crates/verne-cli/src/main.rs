@@ -57,7 +57,7 @@ enum Command {
     },
     /// List the feature services a portal holds, one URL per line
     Services {
-        /// Root of the portal, such as https://www.arcgis.com
+        #[arg(help = "Root of the portal, such as https://www.arcgis.com")]
         portal: String,
         /// Only the services this account owns
         #[arg(long, value_name = "NAME")]
@@ -301,7 +301,6 @@ fn load(
     } else {
         println!("loaded into {ptolemy}: {}", loaded.sentence());
     }
-    // an attachment operation whose loaded copy could not be told apart
     for reason in &loaded.attachment_ops.unmatched {
         println!("  attachment: {reason}");
     }

@@ -68,6 +68,7 @@ struct Extraction {
     well: String,
     /// The feature whose original's reference travels as WKT.
     well_wkt: String,
+    inspection: String,
     directory: tempfile::TempDir,
 }
 
@@ -111,9 +112,12 @@ fn an_extraction(suffix: &str) -> Extraction {
         directory.path(),
         "inspections",
         &[NewFeature {
-            feature_id: inspection,
+            feature_id: inspection.clone(),
             geometry_wkb_hex: EMPTY.into(),
-            properties: serde_json::Map::new(),
+            properties: serde_json::json!({ "well_id": "Beta" })
+                .as_object()
+                .expect("an object")
+                .clone(),
             native_geometry_wkb_hex: None,
             native_srid: None,
             native_crs_wkt: None,
@@ -126,6 +130,7 @@ fn an_extraction(suffix: &str) -> Extraction {
         sidecar: a_sidecar(suffix, &well),
         well,
         well_wkt,
+        inspection,
         directory,
     }
 }
@@ -245,7 +250,9 @@ fn a_sidecar(suffix: &str, well_feature: &str) -> Sidecar {
             name: format!("wells_inspections_{suffix}"),
             origin_dataset: wells.clone(),
             destination_dataset: inspections,
+            origin_primary_key: "well_name".into(),
             origin_foreign_key: "well_id".into(),
+            mapping: None,
             cardinality: "one_to_many".into(),
             forward_label: "has inspections".into(),
             backward_label: "inspected well".into(),
@@ -418,6 +425,27 @@ fn a_sidecar_loads_into_a_live_ptolemy() {
     assert_eq!(class["cardinality"], "one_to_many");
     assert_eq!(class["forward_label"], "has inspections");
     assert_eq!(class["is_composite"], true, "{class}");
+
+    let related = |feature: &str| -> serde_json::Value {
+        client
+            .get(format!(
+                "{}/api/v1/features/{feature}/related?branch_id={}",
+                live.url,
+                loaded.branches[&format!("verne_wells_{suffix}")]
+            ))
+            .bearer_auth(&live.token)
+            .send()
+            .expect("the related features")
+            .json()
+            .expect("json")
+    };
+    let of_beta = related(&extraction.well_wkt);
+    assert_eq!(
+        of_beta["forward"][0]["feature_id"], extraction.inspection,
+        "{of_beta}"
+    );
+    let of_other = related(&extraction.well);
+    assert_eq!(of_other["forward"], serde_json::json!([]), "{of_other}");
 }
 
 /// The features and the attachment, read back off the branch the load created.

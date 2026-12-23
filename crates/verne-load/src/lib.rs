@@ -67,6 +67,11 @@ const ESRI_DRAWING_INFO: &str = "esri-drawing-info";
 /// points this is what keeps the number of commits down.
 const BATCH_FEATURES: usize = 500;
 
+const PAYLOAD_TOO_LARGE: u16 = 413;
+
+// ptolemy refuses a feature attachment whose JSON body is longer
+const MAX_UPLOAD_BODY: usize = 32 * 1024 * 1024;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 // reqwest's blocking client stops a request at 30 seconds in total unless told otherwise
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -115,6 +120,15 @@ pub enum LoadError {
         "the attachment \"{name}\" belongs to the dataset {dataset}, which the sidecar does not create"
     )]
     UnknownAttachmentDataset { name: String, dataset: String },
+    #[error(
+        "the attachment {name} on the feature {feature} is {file_bytes} bytes and its upload is {body_bytes}, over ptolemy's limit of {MAX_UPLOAD_BODY}"
+    )]
+    AttachmentTooLarge {
+        name: String,
+        feature: String,
+        file_bytes: usize,
+        body_bytes: usize,
+    },
     #[error("ptolemy answered {route} with {body}, which verne could not read")]
     BadAnswer { route: String, body: String },
     #[error(
@@ -201,11 +215,9 @@ pub struct AttachmentOps {
     pub added: usize,
     pub replaced: usize,
     pub deleted: usize,
-    /// The operations whose loaded copy the loader could not put a finger on,
-    /// each with the reason and what it did instead. One name matching two
-    /// attachments on a feature is refused rather than applied to whichever came
-    /// first, and one matching none has nothing to delete. The caller prints
-    /// these.
+    /// The operations that were not applied as asked, each with the reason and
+    /// what was done instead: one name matching two attachments on a feature or
+    /// none, and bytes too large for ptolemy. The caller prints these.
     pub unmatched: Vec<String>,
 }
 
@@ -414,17 +426,6 @@ impl Loader {
         Ok(loaded)
     }
 
-    /// The sidecar's attachment operations, in the order it holds them.
-    ///
-    /// An add is an upload. ptolemy has no route that changes an attachment, so
-    /// a replacement is the old one deleted and the new bytes uploaded, in that
-    /// order: the other order would leave two attachments of the same name on
-    /// the feature and no way to tell which the next delta means. Both the
-    /// replacement and the delete have to find the loaded copy first, and the
-    /// only handle either has on it is its name, because ptolemy minted the id
-    /// and no extraction ever saw it. Two attachments of one name on one
-    /// feature is a match the loader will not pick between, so that operation
-    /// is refused and named.
     fn apply_attachments(
         &self,
         sidecar: &Sidecar,
@@ -432,55 +433,81 @@ impl Loader {
         loaded: &mut Loaded,
     ) -> Result<(), LoadError> {
         for op in &sidecar.attachments {
-            match op {
-                AttachmentOp::Add(attachment) => {
-                    let branch = self.attachment_branch(loaded, op)?;
-                    let id = self.upload_attachment(attachment, &branch, directory)?;
-                    loaded.attachments.insert(attachment.name.clone(), id);
-                    loaded.attachment_ops.added += 1;
+            match self.apply_attachment(op, directory, loaded) {
+                Err(error @ LoadError::AttachmentTooLarge { .. }) => {
+                    loaded.attachment_ops.unmatched.push(format!(
+                        "{error}, so it was not sent and any copy loaded earlier was kept"
+                    ));
                 }
-                AttachmentOp::Update(attachment) => {
-                    let branch = self.attachment_branch(loaded, op)?;
-                    match self.held_attachment(&branch, &attachment.feature_id, &attachment.name)? {
-                        Held::One(id) => self.delete(&format!("{API}/attachments/{id}"))?,
-                        // the bytes still go up: the source says this
-                        // attachment is on the feature, and it is
-                        Held::None => loaded.attachment_ops.unmatched.push(format!(
-                            "no attachment named {} on the feature {}, so the new bytes went up as a first copy rather than replacing one",
-                            attachment.name, attachment.feature_id
-                        )),
-                        Held::Many(count) => {
-                            loaded.attachment_ops.unmatched.push(refuse(
-                                "replaced",
-                                &attachment.name,
-                                &attachment.feature_id,
-                                count,
-                            ));
-                            continue;
-                        }
-                    }
-                    let id = self.upload_attachment(attachment, &branch, directory)?;
-                    loaded.attachments.insert(attachment.name.clone(), id);
-                    loaded.attachment_ops.replaced += 1;
+                Err(LoadError::Refused {
+                    status: PAYLOAD_TOO_LARGE,
+                    body,
+                    ..
+                }) => loaded.attachment_ops.unmatched.push(format!(
+                    "ptolemy refused {} on the feature {} as too large ({body}), so it was not stored and any copy loaded earlier was kept",
+                    op.name(),
+                    op.feature_id()
+                )),
+                applied => applied?,
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_attachment(
+        &self,
+        op: &AttachmentOp,
+        directory: &Path,
+        loaded: &mut Loaded,
+    ) -> Result<(), LoadError> {
+        let branch = self.attachment_branch(loaded, op)?;
+        match op {
+            AttachmentOp::Add(attachment) => {
+                let id = self.upload_attachment(attachment, &branch, directory)?;
+                loaded.attachments.insert(attachment.name.clone(), id);
+                loaded.attachment_ops.added += 1;
+            }
+            AttachmentOp::Update(attachment) => {
+                let held =
+                    self.held_attachment(&branch, &attachment.feature_id, &attachment.name)?;
+                if let Held::Many(count) = held {
+                    loaded.attachment_ops.unmatched.push(refuse(
+                        "replaced",
+                        &attachment.name,
+                        &attachment.feature_id,
+                        count,
+                    ));
+                    return Ok(());
                 }
-                AttachmentOp::Delete(delete) => {
-                    let branch = self.attachment_branch(loaded, op)?;
-                    match self.held_attachment(&branch, &delete.feature_id, &delete.name)? {
-                        Held::One(id) => {
-                            self.delete(&format!("{API}/attachments/{id}"))?;
-                            loaded.attachment_ops.deleted += 1;
-                        }
-                        Held::None => loaded.attachment_ops.unmatched.push(format!(
-                            "no attachment named {} on the feature {}, so there was nothing to delete",
-                            delete.name, delete.feature_id
-                        )),
-                        Held::Many(count) => loaded.attachment_ops.unmatched.push(refuse(
-                            "deleted",
-                            &delete.name,
-                            &delete.feature_id,
-                            count,
-                        )),
+                let id = self.upload_attachment(attachment, &branch, directory)?;
+                match held {
+                    Held::One(replaced) => {
+                        self.delete(&format!("{API}/attachments/{replaced}"))?;
                     }
+                    _ => loaded.attachment_ops.unmatched.push(format!(
+                        "no attachment named {} on the feature {}, so the new bytes went up as a first copy rather than replacing one",
+                        attachment.name, attachment.feature_id
+                    )),
+                }
+                loaded.attachments.insert(attachment.name.clone(), id);
+                loaded.attachment_ops.replaced += 1;
+            }
+            AttachmentOp::Delete(delete) => {
+                match self.held_attachment(&branch, &delete.feature_id, &delete.name)? {
+                    Held::One(id) => {
+                        self.delete(&format!("{API}/attachments/{id}"))?;
+                        loaded.attachment_ops.deleted += 1;
+                    }
+                    Held::None => loaded.attachment_ops.unmatched.push(format!(
+                        "no attachment named {} on the feature {}, so there was nothing to delete",
+                        delete.name, delete.feature_id
+                    )),
+                    Held::Many(count) => loaded.attachment_ops.unmatched.push(refuse(
+                        "deleted",
+                        &delete.name,
+                        &delete.feature_id,
+                        count,
+                    )),
                 }
             }
         }
@@ -637,17 +664,22 @@ impl Loader {
             "{API}/branches/{branch}/features/{}/attachments",
             attachment.feature_id
         );
-        let body = self.post(
-            &route,
-            &UploadBody {
-                name: &attachment.name,
-                content_type: attachment.content_type.as_deref(),
-                data: base64(&bytes),
-                metadata: &attachment.metadata,
-                created_by: &attachment.created_by,
-            },
-        )?;
-        id_of(&route, &body)
+        let body = json_body(&UploadBody {
+            name: &attachment.name,
+            content_type: attachment.content_type.as_deref(),
+            data: base64(&bytes),
+            metadata: &attachment.metadata,
+            created_by: &attachment.created_by,
+        });
+        if body.len() > MAX_UPLOAD_BODY {
+            return Err(LoadError::AttachmentTooLarge {
+                name: attachment.name.clone(),
+                feature: attachment.feature_id.clone(),
+                file_bytes: bytes.len(),
+                body_bytes: body.len(),
+            });
+        }
+        id_of(&route, &self.post_json(&route, body)?)
     }
 
     fn create_domains(
@@ -710,6 +742,14 @@ impl Loader {
     ) -> Result<String, LoadError> {
         let origin = dataset_id(loaded, class, &class.origin_dataset)?;
         let destination = dataset_id(loaded, class, &class.destination_dataset)?;
+        let mapping = match &class.mapping {
+            Some(mapping) => Some(RelationshipMappingBody {
+                dataset_id: dataset_id(loaded, class, &mapping.dataset)?,
+                destination_primary_key: &mapping.destination_primary_key,
+                destination_foreign_key: &mapping.destination_foreign_key,
+            }),
+            None => None,
+        };
         // the class names both sides in the body; the dataset in the path is
         // ignored, and the origin is the one the caller is answerable for
         let route = format!("{API}/datasets/{origin}/relationships");
@@ -719,7 +759,9 @@ impl Loader {
                 name: &class.name,
                 origin_dataset_id: origin,
                 destination_dataset_id: destination,
+                origin_primary_key: &class.origin_primary_key,
                 origin_foreign_key: &class.origin_foreign_key,
+                mapping,
                 cardinality: &class.cardinality,
                 forward_label: &class.forward_label,
                 backward_label: &class.backward_label,
@@ -757,8 +799,8 @@ impl Loader {
     }
 
     /// A DELETE, which only an attachment operation makes: ptolemy has no route
-    /// that changes an attachment, so replacing one is deleting it and
-    /// uploading the new bytes.
+    /// that changes an attachment, so replacing one is uploading the new bytes
+    /// and deleting the old copy.
     fn delete(&self, route: &str) -> Result<(), LoadError> {
         let url = format!("{}{route}", self.base);
         let response = self.client.delete(url).bearer_auth(&self.token).send()?;
@@ -775,6 +817,10 @@ impl Loader {
     }
 
     fn post<T: Serialize>(&self, route: &str, body: &T) -> Result<serde_json::Value, LoadError> {
+        self.post_json(route, json_body(body))
+    }
+
+    fn post_json(&self, route: &str, body: Vec<u8>) -> Result<serde_json::Value, LoadError> {
         let text = self.send(Method::Post, route, body)?;
         serde_json::from_str(&text).map_err(|_| LoadError::NoId {
             route: route.to_string(),
@@ -785,7 +831,7 @@ impl Loader {
     /// A PUT answers with a status and nothing else, so unlike [`Self::post`]
     /// there is no body to read an id out of.
     fn put<T: Serialize>(&self, route: &str, body: &T) -> Result<(), LoadError> {
-        self.send(Method::Put, route, body).map(drop)
+        self.send(Method::Put, route, json_body(body)).map(drop)
     }
 
     /// A read, which only the incremental path makes: a full load creates
@@ -809,18 +855,17 @@ impl Loader {
         })
     }
 
-    fn send<T: Serialize>(
-        &self,
-        method: Method,
-        route: &str,
-        body: &T,
-    ) -> Result<String, LoadError> {
+    fn send(&self, method: Method, route: &str, body: Vec<u8>) -> Result<String, LoadError> {
         let url = format!("{}{route}", self.base);
         let request = match method {
             Method::Post => self.client.post(url),
             Method::Put => self.client.put(url),
         };
-        let response = request.bearer_auth(&self.token).json(body).send()?;
+        let response = request
+            .bearer_auth(&self.token)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()?;
         let status = response.status();
         let text = response.text()?;
         if status.is_success() {
@@ -947,6 +992,10 @@ impl Method {
             Method::Put => "PUT",
         }
     }
+}
+
+fn json_body<T: Serialize>(body: &T) -> Vec<u8> {
+    serde_json::to_vec(body).expect("a request body has only serialisable values")
 }
 
 fn id_of(route: &str, body: &serde_json::Value) -> Result<String, LoadError> {
@@ -1090,9 +1139,19 @@ struct RelationshipBody<'a> {
     name: &'a str,
     origin_dataset_id: &'a str,
     destination_dataset_id: &'a str,
+    origin_primary_key: &'a str,
     origin_foreign_key: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mapping: Option<RelationshipMappingBody<'a>>,
     cardinality: &'a str,
     forward_label: &'a str,
     backward_label: &'a str,
     is_composite: bool,
+}
+
+#[derive(Serialize)]
+struct RelationshipMappingBody<'a> {
+    dataset_id: &'a str,
+    destination_primary_key: &'a str,
+    destination_foreign_key: &'a str,
 }

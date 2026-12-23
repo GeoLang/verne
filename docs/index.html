@@ -174,7 +174,7 @@
 <li>Layers and tables: fields, aliases, domain bindings</li>
 <li>Coded and range domains</li>
 <li>Subtypes with defaults and per-subtype domain assignments</li>
-<li>Relationships, as both ends describe them</li>
+<li>Relationship classes, as both ends describe them. Ptolemy lists related features by their key fields</li>
 <li>Attachments: each blob is attached to its feature, and one whose feature the extraction did not write is counted and skipped</li>
 <li>Features, paged by object id, with the original coordinates beside the reprojected ones. A layer that caps its answers and cannot page is fetched once, and the log says the rest was left behind</li>
 <li>Layer symbology, stored verbatim as Esri drawing info</li>
@@ -189,6 +189,7 @@
 <li>Rasters: named for the platform's raster tooling, never fetched</li>
 <li>The version tree: one named version is read at a time</li>
 <li>Group-layer hierarchy: members flatten to datasets, the grouping becomes a report row</li>
+<li>Composite relationships: Ptolemy stores the flag and does not delete related rows with their origin</li>
 <li>Relationship labels and rules: not visible over REST, created empty</li>
 <li>Field aliases are stored. Ptolemy translates supported ArcGIS symbols for the ViewTopia Vector Tiles panel and lists style losses.</li>
 <li>Time settings: the fields they run over become ordinary columns, so the dataset is not time-aware</li>

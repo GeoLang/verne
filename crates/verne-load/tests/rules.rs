@@ -194,7 +194,9 @@ fn a_full_load_checks_topology_before_the_features_and_creates_rules_last() {
         name: "wells_pipes".into(),
         origin_dataset: "wells".into(),
         destination_dataset: "pipes".into(),
+        origin_primary_key: "well_no".into(),
         origin_foreign_key: "well_id".into(),
+        mapping: None,
         cardinality: "one_to_many".into(),
         forward_label: "feeds".into(),
         backward_label: "fed by".into(),
@@ -259,6 +261,62 @@ fn a_full_load_checks_topology_before_the_features_and_creates_rules_last() {
     for commit in ptolemy.matching("POST", "/commit") {
         assert_eq!(commit.json()["skip_calculation_rules"], false);
     }
+}
+
+#[test]
+fn a_full_load_records_attachments_that_are_too_large_and_still_creates_the_rules() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let mut sidecar = water(directory.path());
+    sidecar.datasets[0].attribute_rules = vec![attribute_rule("has material", "true")];
+    sidecar.topology_rules = vec![endpoints_on_wells()];
+    std::fs::write(
+        directory.path().join("survey.tif"),
+        vec![0; 24 * 1024 * 1024],
+    )
+    .expect("the blob");
+    std::fs::write(directory.path().join("site.jpg"), vec![0; 2 * 1024 * 1024]).expect("the blob");
+    std::fs::write(directory.path().join("photo.png"), b"bytes").expect("the blob");
+    let attachment = |name: &str| {
+        AttachmentOp::Add(NewAttachment {
+            dataset: "wells".into(),
+            feature_id: WELL.into(),
+            name: name.into(),
+            content_type: None,
+            file: name.into(),
+            metadata: serde_json::json!({}),
+            created_by: "verne-load test".into(),
+            global_id: None,
+        })
+    };
+    sidecar.attachments = vec![
+        attachment("survey.tif"),
+        attachment("site.jpg"),
+        attachment("photo.png"),
+    ];
+    let ptolemy = with_rules(&[], Vec::new(), Vec::new());
+
+    let loaded = load(&ptolemy, EDITOR_TOKEN, &sidecar, directory.path());
+
+    let uploaded: Vec<serde_json::Value> = ptolemy
+        .matching("POST", "/attachments")
+        .iter()
+        .map(|seen| seen.json()["name"].clone())
+        .collect();
+    assert_eq!(uploaded, ["site.jpg", "photo.png"]);
+    let [unsent, refused] = loaded.attachment_ops.unmatched.as_slice() else {
+        panic!("{:#?}", loaded.attachment_ops);
+    };
+    for part in ["survey.tif", WELL, "25165824", "33554432"] {
+        assert!(unsent.contains(part), "{unsent}");
+    }
+    assert!(
+        refused.contains("site.jpg") && refused.contains(WELL),
+        "{refused}"
+    );
+    assert_eq!(loaded.attachment_ops.added, 1);
+    assert_eq!(loaded.attachments.keys().collect::<Vec<_>>(), ["photo.png"]);
+    assert_eq!(loaded.attribute_rules.len(), 1);
+    assert_eq!(loaded.topology_rules.len(), 1);
 }
 
 #[test]

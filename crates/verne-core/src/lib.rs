@@ -15,11 +15,12 @@ pub use model::{Item, ItemKind, Losses, Outcome, SourceDescription, Target, Verd
 pub use report::{Counts, Report};
 pub use row_check::{RowCheck, RowCheckError, UncheckedRule, check_rows, ptolemy_domain};
 pub use sidecar::{
-    ATTACHMENTS_DIR, Action, AttachmentOp, AttributeRuleType, BreakingRow, DatasetPlan,
-    DeleteAttachment, DeleteFeature, ExtractionLog, FEATURES_DIR, FeatureOp, GEOPACKAGE_FILE,
-    LogCounts, LogEntry, MAX_FEATURE_BYTES, NewAttachment, NewAttributeRule, NewDataset, NewDomain,
-    NewFeature, NewField, NewRelationship, NewSchema, NewSubtype, NewTopologyRule, SIDECAR_FILE,
-    Sidecar, TopologyRuleKind, UpdateFeature, dataset_file_name, fnv1a, safe_file_name,
+    ATTACHMENTS_DIR, Action, AttachmentOp, AttributeRuleType, BreakingRow, COMPOSITE_LOSS,
+    DatasetPlan, DeleteAttachment, DeleteFeature, ExtractionLog, FEATURES_DIR, FeatureOp,
+    GEOPACKAGE_FILE, LogCounts, LogEntry, MAX_FEATURE_BYTES, NewAttachment, NewAttributeRule,
+    NewDataset, NewDomain, NewFeature, NewField, NewRelationship, NewRelationshipMapping,
+    NewSchema, NewSubtype, NewTopologyRule, SIDECAR_FILE, Sidecar, TopologyRuleKind, UpdateFeature,
+    dataset_file_name, fnv1a, generated_key_loss, safe_file_name,
 };
 
 /// A thing verne can read.

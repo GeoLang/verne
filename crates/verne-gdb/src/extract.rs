@@ -12,10 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use geoplumb::elements::{
-    Cardinality, RelatedTableType, Relationship, RelationshipType, WrittenTable,
-    write_filegdb_geopackage,
-};
+use geoplumb::elements::{RelatedTableType, WrittenTable, write_filegdb_geopackage};
 use verne_core::{
     AttachmentOp, DatasetPlan, ExtractionLog, GEOPACKAGE_FILE, Item, ItemKind, NewDataset,
     NewDomain, NewField, NewRelationship, NewSchema, NewSubtype, SIDECAR_FILE, Sidecar, Source,
@@ -58,7 +55,7 @@ impl GdbSource {
         let mut conversions: Vec<Conversion> = Vec::new();
 
         let mut datasets = dataset_plans(&scan, operator, &mut placed, &mut conversions);
-        let relationships = relationship_classes(&scan, &datasets, &mut placed);
+        let relationships = relationship_classes(&scan, &mut placed);
         let mut topology_rules = Vec::new();
         for judged in verdict::topology_rules(&scan) {
             if let Some(rule) = judged.carried {
@@ -372,7 +369,7 @@ fn dataset_plans(
             });
         }
         let (domains, subtypes) = semantics_of(scan, table, conversions);
-        let schema = columns_of(table, &domains, conversions);
+        let schema = columns_of(scan, table, &domains, conversions);
         placed.push((
             verdict::table_item(table),
             Placed::At(format!("dataset {}", table.name)),
@@ -474,6 +471,7 @@ fn semantics_of(
 /// This is where a field alias lands. It is the only home the platform has for
 /// one, and storing it is the whole of what happens to it: nothing displays it.
 fn columns_of(
+    scan: &Scan,
     table: &Table,
     domains: &[NewDomain],
     conversions: &mut Vec<Conversion>,
@@ -497,6 +495,14 @@ fn columns_of(
             }),
         });
     }
+    fields.extend(verdict::row_id_key(scan, table).map(|row_id| NewField {
+        name: row_id.to_string(),
+        field_type: "integer".to_string(),
+        // ptolemy gives a new feature no row id
+        required: false,
+        alias: None,
+        domain: None,
+    }));
     if !retyped.is_empty() {
         conversions.push(Conversion {
             location: table.name.clone(),
@@ -658,77 +664,24 @@ fn subtypes_of(
 
 // ─── Relationship classes ───────────────────────────────────────────
 
-fn relationship_classes(
-    scan: &Scan,
-    plans: &[DatasetPlan],
-    placed: &mut Vec<(Item, Placed)>,
-) -> Vec<NewRelationship> {
+fn relationship_classes(scan: &Scan, placed: &mut Vec<(Item, Placed)>) -> Vec<NewRelationship> {
     let mut classes = Vec::new();
     for relationship in scan
         .relationships
         .iter()
         .filter(|held| held.related_table_type != RelatedTableType::Media)
     {
-        let item = verdict::relationship_item(relationship);
-        match new_relationship(relationship, plans) {
-            Ok(class) => {
-                placed.push((
-                    item,
-                    Placed::At(format!("relationship class {}", class.name)),
-                ));
-                classes.push(class);
-            }
-            Err(reason) => placed.push((item, Placed::Left(reason))),
-        }
+        // the class's own row says why it cannot be created
+        let Ok(class) = verdict::carried_relationship(scan, relationship) else {
+            continue;
+        };
+        placed.push((
+            verdict::relationship_item(scan, relationship),
+            Placed::At(format!("relationship class {}", class.name)),
+        ));
+        classes.push(class);
     }
     classes
-}
-
-fn new_relationship(
-    relationship: &Relationship,
-    plans: &[DatasetPlan],
-) -> Result<NewRelationship, String> {
-    let origin = side(&relationship.left_table_name, plans)?;
-    let destination = side(&relationship.right_table_name, plans)?;
-    // the key ptolemy wants is the one on the destination side that holds the
-    // origin's key
-    let key = relationship.right_table_fields.first().ok_or_else(|| {
-        format!(
-            "{} names no field on its right side, and ptolemy's class is keyed on one",
-            relationship.name
-        )
-    })?;
-    Ok(NewRelationship {
-        name: relationship.name.clone(),
-        origin_dataset: origin,
-        destination_dataset: destination,
-        origin_foreign_key: key.clone(),
-        cardinality: cardinality(relationship.cardinality).to_string(),
-        forward_label: relationship.forward_path_label.clone(),
-        backward_label: relationship.backward_path_label.clone(),
-        is_composite: relationship.relationship_type == RelationshipType::Composite,
-    })
-}
-
-/// The dataset one side of a class names, refused when nothing was extracted
-/// for it: ptolemy takes two dataset ids and there is no id for a table that
-/// never became a dataset.
-fn side(name: &str, plans: &[DatasetPlan]) -> Result<String, String> {
-    if plans.iter().any(|plan| plan.source_table == name) {
-        Ok(name.to_string())
-    } else {
-        Err(format!(
-            "{name} is not one of the tables this extraction turned into a dataset, and a relationship class in ptolemy names two dataset ids"
-        ))
-    }
-}
-
-fn cardinality(cardinality: Cardinality) -> &'static str {
-    match cardinality {
-        Cardinality::OneToOne => "one_to_one",
-        Cardinality::OneToMany => "one_to_many",
-        Cardinality::ManyToMany => "many_to_many",
-    }
 }
 
 // ─── Type mapping ───────────────────────────────────────────────────
@@ -775,96 +728,4 @@ fn ptolemy_geometry(table: &Table) -> (&'static str, Vec<String>) {
 
 fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn plans(names: &[&str]) -> Vec<DatasetPlan> {
-        names
-            .iter()
-            .map(|name| DatasetPlan {
-                source_table: (*name).to_string(),
-                layer: None,
-                features: None,
-                object_id_field: None,
-                drawing_info: None,
-                dataset: NewDataset {
-                    name: (*name).to_string(),
-                    srid: PTOLEMY_SRID,
-                    geometry_type: "point".into(),
-                    created_by: "operator".into(),
-                    native_srid: None,
-                    native_crs_wkt: None,
-                    source_catalog_id: None,
-                },
-                schema: NewSchema { fields: Vec::new() },
-                domains: Vec::new(),
-                subtypes: Vec::new(),
-                attribute_rules: Vec::new(),
-            })
-            .collect()
-    }
-
-    fn relationship(cardinality: Cardinality) -> Relationship {
-        Relationship {
-            name: "pads_wells".into(),
-            left_table_name: "pads".into(),
-            right_table_name: "wells".into(),
-            mapping_table_name: None,
-            left_table_fields: vec!["well_id".into()],
-            right_table_fields: vec!["OBJECTID".into()],
-            left_mapping_table_fields: Vec::new(),
-            right_mapping_table_fields: Vec::new(),
-            cardinality,
-            relationship_type: RelationshipType::Association,
-            related_table_type: RelatedTableType::Features,
-            forward_path_label: "sits on well".into(),
-            backward_path_label: "has pads".into(),
-        }
-    }
-
-    #[test]
-    fn an_ordinary_class_keeps_its_sides() {
-        let plans = plans(&["pads", "wells"]);
-        let class = new_relationship(&relationship(Cardinality::OneToMany), &plans).expect("kept");
-
-        assert_eq!(class.origin_dataset, "pads");
-        assert_eq!(class.destination_dataset, "wells");
-        assert_eq!(class.origin_foreign_key, "OBJECTID");
-        assert_eq!(class.forward_label, "sits on well");
-    }
-
-    #[test]
-    fn only_a_composite_kind_sets_the_flag() {
-        let plans = plans(&["pads", "wells"]);
-        let carried = |kind: RelationshipType| {
-            let mut held = relationship(Cardinality::OneToMany);
-            held.relationship_type = kind;
-            new_relationship(&held, &plans).expect("kept").is_composite
-        };
-
-        assert!(carried(RelationshipType::Composite));
-        assert!(!carried(RelationshipType::Association));
-    }
-
-    /// ptolemy's class names two dataset ids, and a table that never became a
-    /// dataset has none.
-    #[test]
-    fn a_class_naming_a_table_with_no_dataset_is_refused() {
-        let plans = plans(&["pads"]);
-        let refused =
-            new_relationship(&relationship(Cardinality::OneToMany), &plans).expect_err("refused");
-        assert!(
-            refused.contains("wells is not one of the tables"),
-            "{refused}"
-        );
-    }
-
-    #[test]
-    fn a_many_to_many_class_keeps_its_cardinality() {
-        assert_eq!(cardinality(Cardinality::ManyToMany), "many_to_many");
-        assert_eq!(cardinality(Cardinality::OneToOne), "one_to_one");
-    }
 }

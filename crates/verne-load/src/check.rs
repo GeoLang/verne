@@ -9,7 +9,7 @@ use verne_core::sidecar::{
 
 use crate::{
     API, CalculationRules, LoadError, Loaded, Loader, Method, TopologyRuleBody, feature_lines,
-    id_of, send_batches, topology_dataset_id,
+    id_of, json_body, send_batches, topology_dataset_id,
 };
 
 // ─── Failed checks in the report ────────────────────────────────────
@@ -221,7 +221,7 @@ impl Loader {
         self.send(
             Method::Post,
             &format!("{API}/checks/{check}/topology-rules"),
-            &bodies,
+            json_body(&bodies),
         )?;
         self.run_check(&check, &plans, directory, loaded)
     }
@@ -312,7 +312,7 @@ impl Loader {
                     branch_id,
                     operations,
                 };
-                self.send(Method::Post, &route, &body).map(drop)
+                self.send(Method::Post, &route, json_body(&body)).map(drop)
             })?;
         }
         Ok(())

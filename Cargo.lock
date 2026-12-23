@@ -1179,7 +1179,7 @@ dependencies = [
 [[package]]
 name = "geoplumb"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/geoplumb.git?branch=master#0554a10ea88b1fbcb91cfa6d196cd25262d964c2"
+source = "git+https://github.com/GeoLang/geoplumb.git?branch=master#dcec0b360ca20abd907ed8a1be970d2c272de0e4"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -2777,7 +2777,7 @@ checksum = "439ee305def115ba05938db6eb1644ff94165c5ab5e9420d1c1bcedbba909391"
 [[package]]
 name = "primejpeg"
 version = "0.1.5"
-source = "git+https://github.com/GeoLang/PrimeJPEG.git?branch=main#a53e26de24f180f13b898aee9c24f1addf9976bc"
+source = "git+https://github.com/GeoLang/PrimeJPEG.git?branch=geolang#c7bca40bd3ad978e0fc10104487b60c758a01a1d"
 dependencies = [
  "libc",
  "memmap2 0.9.12",

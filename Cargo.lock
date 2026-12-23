@@ -16,7 +16,6 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -303,12 +302,6 @@ name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
-
-[[package]]
-name = "bitflags"
-version = "1.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
 
 [[package]]
 name = "bitflags"
@@ -957,7 +950,7 @@ version = "25.12.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35f6839d7b3b98adde531effaf34f0c2badc6f4735d26fe74709d8e513a96ef3"
 dependencies = [
- "bitflags 2.13.1",
+ "bitflags",
  "rustc_version",
 ]
 
@@ -1167,9 +1160,9 @@ dependencies = [
 
 [[package]]
 name = "geolang-geotiff-reader"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de9fec3f9a39965c7846bad7cfd4c3a85369efbbcc0bc956af7d2c3c511b7c28"
+checksum = "678fa71b24dd89e6704e652cdff2623e1185282f90115a2094ca5e6502cdf478"
 dependencies = [
  "flate2",
  "hayro-ccitt",
@@ -1179,14 +1172,14 @@ dependencies = [
  "ruzstd",
  "thiserror 2.0.21",
  "turbojpeg",
- "weezl 0.1.12",
+ "weezl",
  "zune-jpeg",
 ]
 
 [[package]]
 name = "geoplumb"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/geoplumb.git?branch=master#b4840a6d531c45fc183c873a8b764966637a0299"
+source = "git+https://github.com/GeoLang/geoplumb.git?branch=master#0554a10ea88b1fbcb91cfa6d196cd25262d964c2"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -1206,6 +1199,7 @@ dependencies = [
  "inventory",
  "jung-core",
  "libc",
+ "memmap2 0.9.12",
  "netcdf-reader",
  "nubis-core",
  "object_store",
@@ -1213,8 +1207,9 @@ dependencies = [
  "osmpbf",
  "parquet",
  "pmtiles",
- "png 0.17.16",
+ "png",
  "postgres",
+ "primejpeg",
  "projicio-core",
  "quick-xml 0.42.0",
  "rayon",
@@ -1313,10 +1308,9 @@ dependencies = [
  "grib-build",
  "grib-template-derive",
  "grib-template-helpers",
- "hayro-jpeg2000",
  "num",
  "num_enum",
- "png 0.18.1",
+ "png",
  "rust-aec",
  "toml_edit",
 ]
@@ -1416,15 +1410,6 @@ name = "hayro-ccitt"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7386a71562102ab9cdf8c0d48b30112f0fcd44660539c6b671a1d48a91c58833"
-
-[[package]]
-name = "hayro-jpeg2000"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e5e5f2b3de970707fc22fd956d8f44211602939d5e4588603afa919cb7b3740"
-dependencies = [
- "fearless_simd",
-]
 
 [[package]]
 name = "hdf5-core"
@@ -1941,7 +1926,7 @@ dependencies = [
 [[package]]
 name = "jung-core"
 version = "0.2.0"
-source = "git+https://github.com/GeoLang/jung.git?branch=master#5d151d2caa60a901226af470cd376ca003ece1da"
+source = "git+https://github.com/GeoLang/jung.git?branch=master#b2fb7f2dd79ab22435a0d5cee7b95aadacc2caa3"
 dependencies = [
  "jung-mvt",
  "jung-style",
@@ -1954,7 +1939,7 @@ dependencies = [
 [[package]]
 name = "jung-mvt"
 version = "0.2.0"
-source = "git+https://github.com/GeoLang/jung.git?branch=master#5d151d2caa60a901226af470cd376ca003ece1da"
+source = "git+https://github.com/GeoLang/jung.git?branch=master#b2fb7f2dd79ab22435a0d5cee7b95aadacc2caa3"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1962,7 +1947,7 @@ dependencies = [
 [[package]]
 name = "jung-style"
 version = "0.2.0"
-source = "git+https://github.com/GeoLang/jung.git?branch=master#5d151d2caa60a901226af470cd376ca003ece1da"
+source = "git+https://github.com/GeoLang/jung.git?branch=master#b2fb7f2dd79ab22435a0d5cee7b95aadacc2caa3"
 dependencies = [
  "serde",
  "serde_json",
@@ -2248,6 +2233,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "moxcms"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f3bde630df94effd8757e7c27b9d9871141a5f79f1b39727c7ace2e47c5a0bf"
+dependencies = [
+ "num-traits",
+ "pxfm",
+]
+
+[[package]]
 name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2296,7 +2291,7 @@ version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
- "bitflags 2.13.1",
+ "bitflags",
  "cfg-if",
  "cfg_aliases",
  "libc",
@@ -2305,7 +2300,7 @@ dependencies = [
 [[package]]
 name = "nubis-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/nubis.git?branch=master#33da78aa2cf90ed1b2260d5e5477a8dd741aa447"
+source = "git+https://github.com/GeoLang/nubis.git?branch=master#85afd98ffc515c1c13df16272340e028c17be914"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2428,7 +2423,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
- "bitflags 2.13.1",
+ "bitflags",
 ]
 
 [[package]]
@@ -2684,24 +2679,11 @@ dependencies = [
 
 [[package]]
 name = "png"
-version = "0.17.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82151a2fc869e011c153adc57cf2789ccb8d9906ce52c0b39a6b5697749d7526"
-dependencies = [
- "bitflags 1.3.2",
- "crc32fast",
- "fdeflate",
- "flate2",
- "miniz_oxide 0.8.9",
-]
-
-[[package]]
-name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
 dependencies = [
- "bitflags 2.13.1",
+ "bitflags",
  "crc32fast",
  "fdeflate",
  "flate2",
@@ -2793,6 +2775,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "439ee305def115ba05938db6eb1644ff94165c5ab5e9420d1c1bcedbba909391"
 
 [[package]]
+name = "primejpeg"
+version = "0.1.5"
+source = "git+https://github.com/GeoLang/PrimeJPEG.git?branch=main#a53e26de24f180f13b898aee9c24f1addf9976bc"
+dependencies = [
+ "libc",
+ "memmap2 0.9.12",
+ "miniz_oxide 0.9.1",
+ "moxcms",
+ "rayon",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2812,10 +2808,11 @@ dependencies = [
 
 [[package]]
 name = "projicio-core"
-version = "0.8.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc620510190adca32038b5008398fb6124ec49a9c76ede7e0afd3d7370d663fe"
+checksum = "72367ad1fb8117b85fc389ca65a6ee22ea4b523b84367ef54a357283081a98c7"
 dependencies = [
+ "fearless_simd",
  "geolang-geotiff-reader",
  "jiff",
  "projicio-epsg-format",
@@ -2825,9 +2822,9 @@ dependencies = [
 
 [[package]]
 name = "projicio-epsg-format"
-version = "0.8.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300a9ae401ad4a6e70f1677ca0d8f1ef90a4a081c28f5901220fb781ad334205"
+checksum = "6b4aa17f8d60a670f3988cac47e0a84991eebfb9ea2e10fbf8eedc371ffaa03e"
 
 [[package]]
 name = "protobuf"
@@ -2905,6 +2902,12 @@ dependencies = [
  "time",
  "uuid",
 ]
+
+[[package]]
+name = "pxfm"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
 
 [[package]]
 name = "quick-error"
@@ -3108,7 +3111,7 @@ version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
- "bitflags 2.13.1",
+ "bitflags",
 ]
 
 [[package]]
@@ -3218,7 +3221,7 @@ version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f172c4812a19b26d1c23cdb0070e69db335503dfa378b910eb857386e5b8beba"
 dependencies = [
- "bitflags 2.13.1",
+ "bitflags",
  "fallible-iterator 0.3.0",
  "fallible-streaming-iterator",
  "hashlink",
@@ -3233,7 +3236,7 @@ version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c9053fe9dc492823823e21aa267e48dbbe3e6cbc7b1557f95979c04af11aad0f"
 dependencies = [
- "bitflags 2.13.1",
+ "bitflags",
 ]
 
 [[package]]
@@ -3257,7 +3260,7 @@ version = "0.38.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fdb5bc1ae2baa591800df16c9ca78619bf65c0488b41b96ccec5d11220d8c154"
 dependencies = [
- "bitflags 2.13.1",
+ "bitflags",
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
@@ -3270,7 +3273,7 @@ version = "1.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6fe4565b9518b83ef4f91bb47ce29620ca828bd32cb7e408f0062e9930ba190"
 dependencies = [
- "bitflags 2.13.1",
+ "bitflags",
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
@@ -3409,7 +3412,7 @@ version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
 dependencies = [
- "bitflags 2.13.1",
+ "bitflags",
  "core-foundation",
  "core-foundation-sys",
  "libc",
@@ -3746,7 +3749,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.4",
  "windows-sys 0.61.2",
@@ -3755,13 +3758,13 @@ dependencies = [
 [[package]]
 name = "terrano-core"
 version = "0.3.0"
-source = "git+https://github.com/GeoLang/terrano.git?branch=master#b77154004381d31abf5ac35e4f8bfadc3fbaeaa3"
+source = "git+https://github.com/GeoLang/terrano.git?branch=master#7a2b9f002833ad32264afa0c3162c8272d56dcb7"
 dependencies = [
  "flate2",
  "geolang-geotiff-reader",
  "ruzstd",
  "thiserror 2.0.21",
- "weezl 0.2.1",
+ "weezl",
 ]
 
 [[package]]
@@ -3993,7 +3996,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "topoi-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/topoi.git?branch=master#8f53812be579141de72ee20f27577c520177ae51"
+source = "git+https://github.com/GeoLang/topoi.git?branch=master#ef57d75beeb7d34e17348becff87311804234a20"
 dependencies = [
  "i_overlay",
  "serde",
@@ -4022,7 +4025,7 @@ version = "0.6.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
- "bitflags 2.13.1",
+ "bitflags",
  "bytes",
  "futures-util",
  "http",
@@ -4495,12 +4498,6 @@ checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
 dependencies = [
  "rustls-pki-types",
 ]
-
-[[package]]
-name = "weezl"
-version = "0.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "weezl"

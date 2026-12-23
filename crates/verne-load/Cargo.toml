@@ -27,6 +27,7 @@ ptolemy-arcade = { git = "https://github.com/GeoLang/ptolemy.git", branch = "mas
 uuid = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
 serde_json = "1"
 tempfile = "3"
 # the live test mints its own feature ids, as an extraction does

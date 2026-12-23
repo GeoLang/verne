@@ -265,14 +265,6 @@ impl Store {
             .split('/')
             .collect();
         match (request.method.as_str(), path.as_slice()) {
-            ("GET", ["datasets"]) => {
-                let rows: Vec<serde_json::Value> = self
-                    .datasets
-                    .iter()
-                    .map(|name| serde_json::json!({ "id": dataset_id(name), "name": name }))
-                    .collect();
-                Ok(ok(&rows.into()))
-            }
             ("GET", ["datasets", dataset, "branches"]) => {
                 let name = dataset.trim_start_matches("dataset-");
                 Ok(ok(

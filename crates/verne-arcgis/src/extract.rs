@@ -510,6 +510,10 @@ impl ArcgisSource {
         let sidecar = Sidecar {
             source: self.describe(),
             incremental: previous.is_some(),
+            ptolemy_dataset_ids: match &previous {
+                Some(held) => held.sidecar.ptolemy_dataset_ids.clone(),
+                None => BTreeMap::new(),
+            },
             geopackage: None,
             datasets,
             relationships,

@@ -252,6 +252,12 @@ is written, as insert, update and delete operations for ptolemy's commit route.
 `verne load` commits them onto the datasets the first load created and creates
 nothing. `--since` is refused for a geodatabase.
 
+`verne load` saves the ptolemy id of every dataset a full load created in
+`ptolemy_dataset_ids` in the extraction's `sidecar.json`, and `--since` copies
+them into the delta. Load the full extraction before extracting a delta of it: a
+delta with a dataset that has no saved id fails before its first request. Loading
+the same extraction again creates new datasets and replaces the saved ids.
+
 A delta takes one of two paths, and the report says which ran and why:
 
 - **Server changes.** A full extraction of a service that publishes
@@ -359,6 +365,7 @@ the loader posts them without translating. These fields differ:
 - A subtype's `domain_assignments` names its domains, and a relationship class
   and a topology rule name their datasets. Those rows have no ids until the load creates them,
   so the sidecar holds names and the loader substitutes the ids.
+- `ptolemy_dataset_ids` is never posted, see [Deltas](#deltas).
 - An attachment names a file in `attachments/`, and the loader base64-encodes it
   into the body.
 - A dataset's drawing info is the source's own document. The loader wraps it in
@@ -531,9 +538,8 @@ features sent to a check use the same batches.
 Z and M values are kept: the WKB uses the ISO encoding and PostGIS stores both.
 The dataset's `geometry_type` names only 2D shapes, and the report says so.
 
-On a delta, `verne load` finds each dataset by name and its `main` branch, and
-fails before its first write when two datasets it can read have that name. It
-checks the whole delta, commits the operations and applies the attachment edits,
+On a delta, `verne load` finds each dataset by its saved id and commits to its
+`main` branch. It checks the whole delta, commits the operations and applies the attachment edits,
 see [Deltas](#deltas) for the check and the token it needs. An add is an upload. A
 replacement deletes the loaded copy and then uploads the new bytes, since
 ptolemy has no route that changes an attachment. The loader finds the loaded

@@ -590,6 +590,8 @@ pub struct Sidecar {
     /// earlier load created instead of creating anything.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub incremental: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ptolemy_dataset_ids: BTreeMap<String, String>,
     /// The GeoPackage the features went to, named relative to the sidecar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geopackage: Option<String>,

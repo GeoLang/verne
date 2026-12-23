@@ -118,14 +118,9 @@ pub enum LoadError {
     #[error("ptolemy answered {route} with {body}, which verne could not read")]
     BadAnswer { route: String, body: String },
     #[error(
-        "ptolemy holds no dataset named {name}; an incremental load commits onto the datasets a full load created, and nothing here creates one"
+        "the delta has no saved ptolemy id for the dataset {name}. Run a full load of the full extraction, then extract the delta again with --since"
     )]
-    MissingDataset { name: String },
-    #[error(
-        "ptolemy lists more than one dataset named {name}, and an incremental load finds its dataset by name: {}",
-        .ids.join(", ")
-    )]
-    AmbiguousDataset { name: String, ids: Vec<String> },
+    MissingDatasetId { name: String },
     #[error("the dataset {name} has no \"main\" branch, so the delta has nowhere to be committed")]
     MissingBranch { name: String },
     #[error(
@@ -375,8 +370,8 @@ impl Loader {
     /// Commit a delta onto what a full load created. Nothing is created here:
     /// the datasets, schemas, domains, subtypes and relationship classes were
     /// made by the first load, and making them again would either collide or
-    /// fork a second copy of the data. Each dataset is found by the name the
-    /// sidecar gives it and the ops go onto its "main" branch, which is the one
+    /// fork a second copy of the data. Each dataset is found by the id the full
+    /// load saved and the ops go onto its "main" branch, which is the one
     /// [`Self::load`] created.
     ///
     /// The attachments are the exception: a delta carries the ones the source
@@ -392,23 +387,23 @@ impl Loader {
             return Err(LoadError::ProjectOnDelta);
         }
         let mut loaded = Loaded::default();
-        let held = self.get(&format!("{API}/datasets"))?;
         for plan in &sidecar.datasets {
             let name = plan.dataset.name.clone();
-            let dataset = match named_ids(&held, &name).as_slice() {
-                [id] => id.clone(),
-                [] => return Err(LoadError::MissingDataset { name }),
-                ids => {
-                    let ids = ids.to_vec();
-                    return Err(LoadError::AmbiguousDataset { name, ids });
-                }
+            let Some(dataset) = sidecar.ptolemy_dataset_ids.get(&name) else {
+                return Err(LoadError::MissingDatasetId { name });
             };
+            loaded.datasets.insert(name, dataset.clone());
+        }
+        for (name, dataset) in &loaded.datasets {
             let branches = self.get(&format!("{API}/datasets/{dataset}/branches"))?;
-            let branch = named_ids(&branches, BRANCH)
-                .pop()
+            let branch = branches
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|row| row["name"] == BRANCH)
+                .and_then(|row| row["id"].as_str())
                 .ok_or_else(|| LoadError::MissingBranch { name: name.clone() })?;
-            loaded.datasets.insert(name.clone(), dataset);
-            loaded.branches.insert(name, branch);
+            loaded.branches.insert(name.clone(), branch.to_string());
         }
         let plans = self.changed_covering_first(sidecar, directory, &loaded)?;
         self.check_delta(&plans, directory, &loaded)?;
@@ -952,16 +947,6 @@ impl Method {
             Method::Put => "PUT",
         }
     }
-}
-
-fn named_ids(listed: &serde_json::Value, name: &str) -> Vec<String> {
-    listed
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|row| row["name"] == name)
-        .filter_map(|row| row["id"].as_str().map(str::to_string))
-        .collect()
 }
 
 fn id_of(route: &str, body: &serde_json::Value) -> Result<String, LoadError> {

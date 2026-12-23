@@ -56,7 +56,6 @@ fn answer(
 ) -> String {
     let listing = format!("/api/v1/branches/{BRANCH}/features/{FEATURE}/attachments");
     match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/api/v1/datasets") => ok(&serde_json::json!([{ "id": DATASET, "name": "Wells" }])),
         ("GET", path) if path == format!("/api/v1/datasets/{DATASET}/branches") => {
             ok(&serde_json::json!([{ "id": BRANCH, "name": "main" }]))
         }
@@ -119,6 +118,7 @@ fn a_delta(ops: Vec<AttachmentOp>) -> (Sidecar, tempfile::TempDir) {
     let sidecar = Sidecar {
         source: SourceDescription::new("ArcGIS Feature Service", "the attachment load test"),
         incremental: true,
+        ptolemy_dataset_ids: BTreeMap::from([("Wells".to_string(), DATASET.to_string())]),
         geopackage: None,
         datasets: vec![DatasetPlan {
             source_table: "Wells".into(),
@@ -224,28 +224,20 @@ fn a_replacement_deletes_the_loaded_copy_before_uploading_the_new_bytes() {
 }
 
 #[test]
-fn a_delta_refuses_a_dataset_name_ptolemy_lists_twice() {
-    let ptolemy = Ptolemy::answering(|_| {
-        ok(&serde_json::json!([
-            { "id": "dataset-1", "name": "Wells" },
-            { "id": "dataset-2", "name": "Wells" },
-        ]))
-    });
-    let (sidecar, directory) = a_delta(vec![replacement("photo.png")]);
+fn a_delta_without_a_saved_dataset_id_fails_before_its_first_request() {
+    let ptolemy = holding(&[(LOADED, "photo.png")]);
+    let (mut sidecar, directory) = a_delta(vec![replacement("photo.png")]);
+    sidecar.ptolemy_dataset_ids.clear();
 
     let refusal = Loader::new(&ptolemy.url, "a-token")
         .expect("the URL is one ptolemy could be at")
         .load(&sidecar, directory.path())
-        .expect_err("two datasets have the name");
+        .expect_err("the sidecar has no id for Wells");
 
-    assert!(
-        refusal.to_string().contains("dataset-1, dataset-2"),
-        "{refusal}"
-    );
-    assert_eq!(
-        ptolemy.calls(),
-        [("GET".to_string(), "/api/v1/datasets".to_string())]
-    );
+    let text = refusal.to_string();
+    assert!(text.contains("Wells"), "{text}");
+    assert!(text.contains("Run a full load"), "{text}");
+    assert_eq!(ptolemy.calls(), Vec::new());
 }
 
 /// A delete finds the loaded copy the same way and uploads nothing.
@@ -421,8 +413,6 @@ fn a_delta_of_several_operations_counts_each_kind() {
         "{:#?}",
         loaded.attachment_ops.unmatched
     );
-    // the dataset and its branch were found by name, which is all an incremental
-    // load creates: nothing
     assert_eq!(
         loaded.datasets,
         BTreeMap::from([("Wells".to_string(), DATASET.to_string())])

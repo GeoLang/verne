@@ -188,6 +188,7 @@ impl GdbSource {
         let sidecar = Sidecar {
             source: self.describe(),
             incremental: false,
+            ptolemy_dataset_ids: BTreeMap::new(),
             geopackage: Some(GEOPACKAGE_FILE.to_string()),
             datasets,
             relationships,

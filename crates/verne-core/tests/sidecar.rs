@@ -186,6 +186,7 @@ fn a_sidecar() -> Sidecar {
     Sidecar {
         source: SourceDescription::new("Esri file geodatabase", "/data/wells.gdb"),
         incremental: false,
+        ptolemy_dataset_ids: BTreeMap::new(),
         geopackage: Some("features.gpkg".into()),
         datasets: vec![DatasetPlan {
             source_table: "wells".into(),

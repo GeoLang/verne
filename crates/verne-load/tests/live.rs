@@ -155,6 +155,7 @@ fn a_sidecar(suffix: &str, well_feature: &str) -> Sidecar {
     Sidecar {
         source: SourceDescription::new("Esri file geodatabase", "the live load test"),
         incremental: false,
+        ptolemy_dataset_ids: BTreeMap::new(),
         geopackage: Some("features.gpkg".into()),
         datasets: vec![
             DatasetPlan {
@@ -642,6 +643,7 @@ impl WaterNetwork {
             sidecar: Sidecar {
                 source: SourceDescription::new("Esri file geodatabase", "the live rules test"),
                 incremental: false,
+                ptolemy_dataset_ids: BTreeMap::new(),
                 geopackage: None,
                 datasets: vec![plan(&pipes, "linestring"), plan(&hydrants, "point")],
                 relationships: Vec::new(),
@@ -820,6 +822,7 @@ fn rules_load_and_then_hold_for_deltas_in_a_live_ptolemy() {
     );
 
     network.sidecar.incremental = true;
+    network.sidecar.ptolemy_dataset_ids = loaded.datasets.clone();
     network.write(&network.hydrants, &[]);
     network.write(
         &network.pipes,

@@ -31,7 +31,7 @@ use verne_arcgis::{
     ATTACHMENT_IDS_DIR, ArcgisError, ArcgisSource, Credentials, Extraction, Fetch, HttpFetch,
     OBJECT_IDS_DIR, SERVER_GENS_FILE,
 };
-use verne_core::{Action, AttachmentOp, FeatureOp, NewFeature};
+use verne_core::{Action, AttachmentOp, FeatureOp, NewFeature, SIDECAR_FILE};
 
 const OPERATOR: &str = "verne-arcgis test";
 
@@ -1449,6 +1449,30 @@ fn chain(full: &Path, first: &Path, second: &Path) -> Extraction {
         .expect("the fixture opens")
         .extract_since(second, OPERATOR, first)
         .expect("the second delta runs")
+}
+
+#[test]
+fn a_delta_of_a_delta_has_the_dataset_ids_saved_in_the_full_extraction() {
+    let full = tempfile::tempdir().expect("tempdir");
+    let first = tempfile::tempdir().expect("tempdir");
+    let second = tempfile::tempdir().expect("tempdir");
+    let mut loaded = extract_full(full.path()).sidecar;
+    loaded.ptolemy_dataset_ids = BTreeMap::from([("Wells".to_string(), "wells-id".to_string())]);
+    std::fs::write(full.path().join(SIDECAR_FILE), loaded.to_json()).expect("the sidecar");
+
+    ArcgisSource::open_with(Box::new(changed_fake()), ROOT)
+        .expect("the fixture opens")
+        .extract_since(first.path(), OPERATOR, full.path())
+        .expect("the first delta runs");
+    let extraction = ArcgisSource::open_with(Box::new(later_fake()), ROOT)
+        .expect("the fixture opens")
+        .extract_since(second.path(), OPERATOR, first.path())
+        .expect("the second delta runs");
+
+    assert_eq!(
+        extraction.sidecar.ptolemy_dataset_ids,
+        loaded.ptolemy_dataset_ids
+    );
 }
 
 /// A row edited in two windows running is one feature throughout. The second

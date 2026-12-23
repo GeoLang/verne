@@ -47,6 +47,7 @@ fn sidecar(datasets: Vec<DatasetPlan>) -> Sidecar {
     Sidecar {
         source: SourceDescription::new("Esri file geodatabase", "the rules load test"),
         incremental: false,
+        ptolemy_dataset_ids: BTreeMap::new(),
         geopackage: None,
         datasets,
         relationships: Vec::new(),
@@ -423,6 +424,8 @@ fn a_check_larger_than_one_body_is_sent_in_several() {
 fn water_delta(directory: &Path) -> Sidecar {
     let mut delta = water(directory);
     delta.incremental = true;
+    delta.ptolemy_dataset_ids =
+        BTreeMap::from(["pipes", "wells"].map(|name| (name.to_string(), dataset_id(name))));
     write_features(&mut delta.datasets[0], directory, &[update(PIPE, 7)]);
     delta
 }

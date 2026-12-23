@@ -1,10 +1,11 @@
 #[path = "../../verne-load/tests/mock/mod.rs"]
 mod mock;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use mock::{Broken, DELTA_TOKEN, EDITOR_TOKEN, FoundBy, Ptolemy, with_rules};
+use mock::{Broken, DELTA_TOKEN, EDITOR_TOKEN, FoundBy, Ptolemy, dataset_id, with_rules};
 use verne_core::sidecar::{Action, SIDECAR_FILE, Sidecar};
 
 const PIPE: &str = "00000000-0000-7000-8000-000000000001";
@@ -57,9 +58,13 @@ fn verne_load(directory: &Path, ptolemy: &Ptolemy, token: &str) -> Output {
         .expect("verne runs")
 }
 
-fn logged_reason(directory: &Path) -> String {
+fn read_sidecar(directory: &Path) -> Sidecar {
     let text = std::fs::read_to_string(directory.join(SIDECAR_FILE)).expect("the sidecar");
-    let sidecar = Sidecar::from_json(&text).expect("the sidecar parses");
+    Sidecar::from_json(&text).expect("the sidecar parses")
+}
+
+fn logged_reason(directory: &Path) -> String {
+    let sidecar = read_sidecar(directory);
     let [entry] = sidecar.log.entries.as_slice() else {
         panic!("{:#?}", sidecar.log.entries);
     };
@@ -80,6 +85,21 @@ fn dangling_pipe(found_by: FoundBy) -> Vec<Broken> {
         message: "has a dangling end",
         found_by,
     }]
+}
+
+#[test]
+fn a_full_load_saves_the_dataset_ids_in_the_sidecar() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    write_extraction(directory.path(), false);
+    let ptolemy = with_rules(&[], Vec::new(), Vec::new());
+
+    let output = verne_load(directory.path(), &ptolemy, EDITOR_TOKEN);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        read_sidecar(directory.path()).ptolemy_dataset_ids,
+        BTreeMap::from([("pipes".to_string(), dataset_id("pipes"))])
+    );
 }
 
 #[test]
@@ -107,6 +127,9 @@ fn a_dropped_topology_rule_is_printed_and_added_to_the_extraction_log() {
 fn a_refused_delta_is_printed_and_added_to_the_extraction_log() {
     let directory = tempfile::tempdir().expect("tempdir");
     write_extraction(directory.path(), true);
+    let mut delta = read_sidecar(directory.path());
+    delta.ptolemy_dataset_ids = BTreeMap::from([("pipes".to_string(), dataset_id("pipes"))]);
+    std::fs::write(directory.path().join(SIDECAR_FILE), delta.to_json()).expect("the sidecar");
     let ptolemy = with_rules(&["pipes"], Vec::new(), dangling_pipe(FoundBy::EveryCheck));
 
     let output = verne_load(directory.path(), &ptolemy, DELTA_TOKEN);

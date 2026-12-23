@@ -265,6 +265,10 @@ fn load(
         std::fs::write(&sidecar_path, sidecar.to_json() + "\n")?;
     }
     let loaded = result?;
+    if !sidecar.incremental {
+        sidecar.ptolemy_dataset_ids = loaded.datasets.clone();
+        std::fs::write(&sidecar_path, sidecar.to_json() + "\n")?;
+    }
     if !loaded.dropped_topology_rules.is_empty() {
         for dropped in &loaded.dropped_topology_rules {
             dropped.log(&mut sidecar.log);

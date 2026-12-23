@@ -7,6 +7,8 @@
 
 mod mock;
 
+use std::collections::BTreeMap;
+
 use mock::{Ptolemy, Seen, created, ok};
 use verne_core::SourceDescription;
 use verne_core::sidecar::{DatasetPlan, ExtractionLog, NewDataset, NewField, NewSchema, Sidecar};
@@ -62,10 +64,6 @@ fn answer(request: &Seen) -> String {
             created(&serde_json::json!({ "id": BRANCH }))
         }
         // the incremental path reads what is already there instead
-        ("GET", "/api/v1/datasets") => ok(&serde_json::json!([
-            { "id": WELLS, "name": "Wells" },
-            { "id": LOGS, "name": "Logs" }
-        ])),
         ("GET", path) if path.ends_with("/branches") => {
             ok(&serde_json::json!([{ "id": BRANCH, "name": "main" }]))
         }
@@ -99,6 +97,7 @@ fn a_sidecar(incremental: bool) -> Sidecar {
     Sidecar {
         source: SourceDescription::new("ArcGIS Feature Service", "the symbology load test"),
         incremental,
+        ptolemy_dataset_ids: BTreeMap::new(),
         geopackage: None,
         datasets: vec![plan("Wells", Some(drawing_info())), plan("Logs", None)],
         relationships: Vec::new(),
@@ -209,7 +208,13 @@ fn a_schema_still_goes_first() {
 fn an_incremental_load_sends_no_symbology() {
     let ptolemy = Ptolemy::answering(answer);
 
-    let loaded = load(&ptolemy, &a_sidecar(true));
+    let mut delta = a_sidecar(true);
+    delta.ptolemy_dataset_ids = BTreeMap::from([
+        ("Wells".to_string(), WELLS.to_string()),
+        ("Logs".to_string(), LOGS.to_string()),
+    ]);
+
+    let loaded = load(&ptolemy, &delta);
 
     assert!(
         ptolemy.matching("POST", "/symbology").is_empty(),

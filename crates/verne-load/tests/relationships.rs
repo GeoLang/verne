@@ -7,6 +7,8 @@
 
 mod mock;
 
+use std::collections::BTreeMap;
+
 use mock::{Ptolemy, Seen, created};
 use verne_core::SourceDescription;
 use verne_core::sidecar::{
@@ -80,6 +82,7 @@ fn a_sidecar() -> Sidecar {
     Sidecar {
         source: SourceDescription::new("File Geodatabase", "the relationship load test"),
         incremental: false,
+        ptolemy_dataset_ids: BTreeMap::new(),
         geopackage: None,
         datasets: vec![dataset("wells"), dataset("inspections"), dataset("pads")],
         relationships: vec![

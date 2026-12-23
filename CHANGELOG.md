@@ -22,8 +22,9 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- 2026-12-22: a delta fails before its first write when ptolemy lists two datasets
-  with the name it looks for. Ptolemy dataset names are unique per creator now.
+- 2026-12-23: a full load saves the ptolemy dataset ids in the extraction's
+  `sidecar.json`, and a delta finds its datasets by those ids instead of by name. A
+  delta without them fails before its first request and says to run a full load.
 - 2026-12-22: date and time columns are `date` in ptolemy, not `string`, and a null
   attribute is written as a null.
 

@@ -59,6 +59,8 @@ const CONTENT_TYPE_COLUMN: &str = "CONTENT_TYPE";
 /// geometry in anything else has to be transformed before it is sent.
 const PTOLEMY_SRID: u32 = 4326;
 
+const MAX_ARC_OFFSET_METRES: f64 = 0.01;
+
 /// What writing one table's features came to.
 pub struct FeatureFile {
     pub source_table: String,
@@ -284,6 +286,18 @@ fn write_table(
         }
     };
 
+    let max_arc_offset = table
+        .geometry
+        .as_ref()
+        .and_then(|geometry| geometry.crs.as_ref())
+        .map(|crs| crs.metres_per_unit())
+        .transpose()
+        .map_err(|error| GdbError::Features {
+            table: table.name.clone(),
+            message: error.to_string(),
+        })?
+        .map(|metres_per_unit| MAX_ARC_OFFSET_METRES / metres_per_unit);
+
     let relative = format!(
         "{FEATURES_DIR}/{}.ndjson",
         verne_core::dataset_file_name(&table.name)
@@ -329,10 +343,17 @@ fn write_table(
         tally.read += 1;
         let id = uuid::Uuid::now_v7().to_string();
         let (geometry, native) = match &row.shape {
-            Some(shape) => match working_copy(shape, transform.as_deref()) {
-                Ok(working) => {
-                    let native = original_ref.as_ref().map(|_| hex(&shape.to_iso_wkb()));
-                    (hex(&working.to_iso_wkb()), native)
+            Some(shape) => match straight_shape(
+                shape,
+                max_arc_offset.expect("a class with shapes and no reference is refused above"),
+                transform.as_deref(),
+            ) {
+                Ok(straight) => {
+                    tally.curved += usize::from(straight.was_curved);
+                    (
+                        hex(&straight.working_wkb),
+                        original_ref.as_ref().map(|_| hex(&straight.native_wkb)),
+                    )
                 }
                 // a geometry that will not transform is still a row, and the
                 // row is carried with the shape left out rather than dropped
@@ -426,6 +447,7 @@ struct Tally {
     read: usize,
     written: usize,
     shapeless: usize,
+    curved: usize,
     unwritable: usize,
     /// Rows whose insert is bigger than ptolemy will take.
     oversized: usize,
@@ -469,9 +491,16 @@ fn feature_losses(
             of_rows(tally.shapeless, tally.read)
         ));
     }
+    if tally.curved > 0 {
+        losses.push(format!(
+            "the curves of {} were made into straight segments at most {} cm from the arc, in the original beside the working copy too, because ptolemy takes no curves. {GEOPACKAGE_FILE} keeps the curves",
+            of_rows(tally.curved, tally.read),
+            MAX_ARC_OFFSET_METRES * 100.0
+        ));
+    }
     if tally.unwritable > 0 {
         losses.push(format!(
-            "the geometry of {} could not be transformed, and they were written with an empty geometry collection in its place",
+            "the geometry of {} could not be made straight or transformed, and they were written with an empty geometry collection in its place",
             of_rows(tally.unwritable, tally.read)
         ));
     }
@@ -577,14 +606,29 @@ fn feature_key(table: &Table, row: &Row, field: &str) -> Option<String> {
     }
 }
 
-fn working_copy(
+struct StraightShape {
+    working_wkb: Vec<u8>,
+    native_wkb: Vec<u8>,
+    was_curved: bool,
+}
+
+fn straight_shape(
     shape: &Shape,
+    max_arc_offset: f64,
     transform: Option<&ShapeTransform>,
-) -> geoplumb::error::Result<Shape> {
-    match transform {
-        Some(transform) => transform.apply(shape),
-        None => Ok(shape.clone()),
-    }
+) -> geoplumb::error::Result<StraightShape> {
+    let straightened = shape.straightened(max_arc_offset)?;
+    let native = straightened.as_ref().unwrap_or(shape);
+    let native_wkb = native.to_iso_wkb();
+    Ok(StraightShape {
+        // the image of an arc in another reference is not an arc
+        working_wkb: match transform {
+            Some(transform) => transform.apply(native)?.to_iso_wkb(),
+            None => native_wkb.clone(),
+        },
+        native_wkb,
+        was_curved: straightened.is_some(),
+    })
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -12,7 +12,7 @@ use verne_core::{
 };
 
 use crate::features::{OriginalRef, date_time_text, original_reference};
-use crate::scan::{Scan, ScannedTopology, Table, TableRole};
+use crate::scan::{CatalogItem, Scan, ScannedTopology, Table, TableRole};
 use crate::topology::{Topology, TopologyRule};
 
 /// Where anything that belongs to the geodatabase rather than to one table is
@@ -710,6 +710,10 @@ fn catalog(scan: &Scan, items: &mut Vec<Item>) {
             ));
             continue;
         }
+        if item.is_parcel_fabric() {
+            items.push(parcel_fabric_item(scan, item));
+            continue;
+        }
         items.push(Item::new(
             named.clone(),
             ItemKind::DataModel,
@@ -719,6 +723,64 @@ fn catalog(scan: &Scan, items: &mut Vec<Item>) {
             ),
         ));
     }
+}
+
+pub fn parcel_fabric_classes<'a>(scan: &'a Scan, fabric: &CatalogItem) -> Vec<&'a Table> {
+    scan.user_tables()
+        .filter(|table| {
+            fabric.feature_dataset.is_some()
+                && table.definition.feature_dataset() == fabric.feature_dataset.as_deref()
+                // ArcGIS adds this field to the parcel, line, point and connection classes of a fabric
+                && has_field(table, "CreatedByRecord")
+        })
+        .collect()
+}
+
+fn has_field(table: &Table, name: &str) -> bool {
+    table
+        .fields
+        .iter()
+        .any(|field| field.name.eq_ignore_ascii_case(name))
+}
+
+pub fn parcel_fabric_item(scan: &Scan, fabric: &CatalogItem) -> Item {
+    const COGO_FIELDS: [&str; 5] = ["Direction", "Distance", "Radius", "ArcLength", "Radius2"];
+    let classes = parcel_fabric_classes(scan, fabric);
+    let names: Vec<&str> = classes.iter().map(|table| table.name.as_str()).collect();
+    if names.is_empty() {
+        return Item::new(
+            fabric.name.clone(),
+            ItemKind::DataModel,
+            "parcel fabric",
+            Verdict::unsupported(
+                "no class in the fabric's feature dataset has the CreatedByRecord field ArcGIS gives parcel classes, so verne cannot tell which classes are the fabric's",
+            ),
+        );
+    }
+    let mut losses = Losses::one(
+        "ptolemy has no dataset that controls others, so each class loads as a separate dataset and ptolemy does not build parcels from lines",
+    )
+    .and("CreatedByRecord and RetiredByRecord load as text with the GlobalID of a record, and ptolemy does not hide a feature that has a RetiredByRecord, so historic parcels show with the current ones")
+    .and("Esri does not document the XML of a fabric's definition, so its parcel types, its version and whether its topology is enabled are not read")
+    .and("ptolemy has no least squares adjustment, so the accuracy fields and the adjustment classes load as data and the fabric cannot be adjusted again");
+    let measured: Vec<&str> = classes
+        .iter()
+        .filter(|table| COGO_FIELDS.iter().all(|field| has_field(table, field)))
+        .map(|table| table.name.as_str())
+        .collect();
+    if !measured.is_empty() {
+        losses = losses.and(format!(
+            "the COGO fields ({}) of {} load as numbers, and ptolemy does not compare them with the line's geometry",
+            COGO_FIELDS.join(", "),
+            measured.join(", ")
+        ));
+    }
+    Item::new(
+        fabric.name.clone(),
+        ItemKind::DataModel,
+        format!("parcel fabric over {}", names.join(", ")),
+        Verdict::approximated(Target::Ptolemy, losses),
+    )
 }
 
 /// Versioning and archiving are enterprise geodatabase features. A file

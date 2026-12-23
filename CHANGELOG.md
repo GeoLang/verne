@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- 2026-12-23: curved lines and boundaries of a geodatabase load as straight segments at most
+  1 cm from the arc. They were breaking rows that stopped the load. The GeoPackage keeps the
+  curves.
+- 2026-12-23: a parcel fabric in a geodatabase has a report row with its classes and what is
+  lost. The COGO fields of its lines load as numbers.
 - 2026-12-23: attribute rules that use `FeatureSetByRelationshipName` are carried when
   the load creates the relationship class they name.
 - 2026-12-23: relationship classes are loaded with both keys and their mapping

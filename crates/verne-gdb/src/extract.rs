@@ -82,6 +82,17 @@ impl GdbSource {
             ));
         }
 
+        for fabric in scan.catalog.iter().filter(|item| item.is_parcel_fabric()) {
+            let classes = verdict::parcel_fabric_classes(&scan, fabric);
+            if !classes.is_empty() {
+                let names: Vec<&str> = classes.iter().map(|table| table.name.as_str()).collect();
+                placed.push((
+                    verdict::parcel_fabric_item(&scan, fabric),
+                    Placed::At(format!("datasets {}", names.join(", "))),
+                ));
+            }
+        }
+
         let geopackage_path = directory.join(GEOPACKAGE_FILE);
         let tables: Vec<&str> = datasets
             .iter()

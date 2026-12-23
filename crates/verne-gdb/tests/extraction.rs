@@ -1322,3 +1322,133 @@ fn a_rule_that_needs_postgis_is_logged_as_not_checked() {
     );
     assert!(rule(&extracted, "Large buffer").enabled);
 }
+
+#[test]
+fn a_parcel_fabrics_lines_keep_their_cogo_fields() {
+    let extracted = extract_with(&["--parcel-fabric"]);
+    let records = properties(&extracted, "ParcelFabric_Records");
+    let lines = properties(&extracted, "Lot_Lines");
+    assert_eq!(lines.len(), 2);
+
+    assert_eq!(lines[0]["Direction"], 0.0);
+    assert_eq!(lines[0]["Distance"], 100.04);
+    for unused in ["Radius", "ArcLength", "Radius2"] {
+        assert!(lines[0][unused].is_null(), "{unused}: {lines:?}");
+    }
+    assert_eq!(lines[1]["Direction"], 315.0);
+    assert!(lines[1]["Distance"].is_null(), "{lines:?}");
+    assert_eq!(lines[1]["Radius"], -50.02);
+    assert_eq!(lines[1]["ArcLength"], 78.5712);
+    for line in &lines {
+        assert_eq!(line["IsCOGOGround"], 1);
+        assert_eq!(line["Scale"], 0.9996);
+        assert_eq!(line["CreatedByRecord"], records[0]["GlobalID"]);
+    }
+    let lot = &properties(&extracted, "Lot")[0];
+    assert_eq!(lot["RetiredByRecord"], records[1]["GlobalID"]);
+
+    let schema = &extracted.sidecar.dataset("Lot_Lines").unwrap().schema;
+    for name in ["Direction", "Distance", "Radius", "ArcLength", "Radius2"] {
+        let field = schema.fields.iter().find(|field| field.name == name);
+        assert_eq!(field.unwrap().field_type, "float", "{name}");
+    }
+
+    let logged = entry(&extracted, "ParcelFabric");
+    assert_eq!(
+        logged.destination.as_deref(),
+        Some("datasets Lot, Lot_Lines")
+    );
+}
+
+fn geopackage_geometry(extracted: &Extracted, table: &str, object_id: i64) -> Vec<u8> {
+    let blob: Vec<u8> = geopackage(extracted)
+        .query_row(
+            &format!("SELECT SHAPE FROM \"{table}\" WHERE OBJECTID = ?1"),
+            [object_id],
+            |row| row.get(0),
+        )
+        .expect("the row");
+    // geopackage geometry: an 8 byte header, then an envelope whose size bits 1 to 3 of the flags give, then wkb
+    blob[8 + [0, 32, 48, 48, 64][usize::from((blob[3] >> 1) & 7)]..].to_vec()
+}
+
+fn only_path(wkb_hex: &serde_json::Value, headers: &[u32]) -> Vec<(f64, f64)> {
+    let hex = wkb_hex.as_str().expect("hex");
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+        .collect();
+    let mut rest = bytes.as_slice();
+    for &type_code in headers {
+        assert_eq!(rest[0], 1, "little endian");
+        assert_eq!(rest[1..5], type_code.to_le_bytes());
+        rest = &rest[5..];
+        if type_code != 2 {
+            assert_eq!(rest[..4], 1u32.to_le_bytes(), "one part");
+            rest = &rest[4..];
+        }
+    }
+    let count = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
+    let numbers: Vec<f64> = rest[4..]
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|number| f64::from_le_bytes(*number))
+        .collect();
+    assert_eq!(numbers.len(), 2 * count);
+    numbers
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[x, y]| (x, y))
+        .collect()
+}
+
+#[test]
+fn curves_reach_ptolemy_as_straight_segments_within_a_centimetre() {
+    let extracted = extract_with(&["--parcel-fabric"]);
+    assert_eq!(extracted.sidecar.breaking_rows, []);
+
+    let lines = features(&extracted, "Lot_Lines");
+    let straight = only_path(&lines[0]["native_geometry_wkb_hex"], &[5, 2]);
+    let arc = only_path(&lines[1]["native_geometry_wkb_hex"], &[5, 2]);
+    assert_eq!(arc[0], straight[1]);
+    assert_eq!(arc[arc.len() - 1], (499_950.0, 5_150_150.0));
+    let from_centre = |(x, y): (f64, f64)| (x - 499_950.0).hypot(y - 5_150_100.0);
+    for chord in arc.windows(2) {
+        let middle = (
+            (chord[0].0 + chord[1].0) / 2.0,
+            (chord[0].1 + chord[1].1) / 2.0,
+        );
+        assert!((from_centre(chord[1]) - 50.0).abs() < 1e-6, "{chord:?}");
+        let offset = 50.0 - from_centre(middle);
+        assert!((0.0..=0.01).contains(&offset), "{offset} at {middle:?}");
+    }
+    let working = only_path(&lines[1]["geometry_wkb_hex"], &[5, 2]);
+    assert_eq!(working.len(), arc.len());
+
+    let lots = features(&extracted, "Lot");
+    let ring = only_path(&lots[1]["native_geometry_wkb_hex"], &[6, 3]);
+    assert_eq!(ring[0], ring[ring.len() - 1]);
+    // gdal writes an outer ring clockwise, so the lot has the line's arc in the other direction
+    let backward: Vec<(f64, f64)> = arc.iter().rev().copied().collect();
+    assert_eq!(ring[..arc.len()], backward);
+
+    for table in ["Lot", "Lot_Lines"] {
+        let logged = extracted.sidecar.log.entries.iter().any(|entry| {
+            matches!(&entry.action, Action::CarriedWithLoss { losses }
+            if entry.location == table && losses.iter().any(|loss| {
+                loss.contains("the curves of 1 of the 2 rows") && loss.contains("1 cm")
+            }))
+        });
+        assert!(logged, "{table}");
+    }
+
+    // iso wkb: 11 is a multicurve, 9 a compound curve and 8 a circular string
+    let kept = geopackage_geometry(&extracted, "Lot_Lines", 2);
+    assert_eq!(kept[1..5], 11u32.to_le_bytes());
+    assert_eq!(kept[10..14], 9u32.to_le_bytes());
+    assert_eq!(kept[19..23], 8u32.to_le_bytes());
+    let kept = geopackage_geometry(&extracted, "Lot", 2);
+    assert_eq!(kept[1..5], 12u32.to_le_bytes());
+}

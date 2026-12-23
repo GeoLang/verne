@@ -12,9 +12,11 @@ call that failed and not in a test three files away.
 
 With --breaking-rows, wells also has a row outside depth_range and a row that
 breaks the "Depth limit" constraint rule. With --many-to-many, wells and crews
-are related through the mapping table wells_crews.
+are related through the mapping table wells_crews. With --parcel-fabric, the
+feature dataset County has a parcel fabric.
 
 usage: python3 fixture.py <path-to-create.gdb> [--breaking-rows] [--many-to-many]
+       [--parcel-fabric]
 """
 
 import os
@@ -27,7 +29,7 @@ from osgeo import gdal, ogr, osr
 gdal.UseExceptions()
 
 
-def build(path, breaking_rows, many_to_many):
+def build(path, breaking_rows, many_to_many, parcel_fabric):
     if os.path.exists(path):
         shutil.rmtree(path)
 
@@ -170,6 +172,8 @@ def build(path, breaking_rows, many_to_many):
     add_relationships(path)
     if many_to_many:
         add_many_to_many(path)
+    if parcel_fabric:
+        add_parcel_fabric(path)
     patch_definitions(path)
     verify(path)
 
@@ -254,6 +258,123 @@ def add_many_to_many(path):
     worked.SetRightMappingTableFields(["crew_ref"])
     ok(ds.AddRelationship(worked), "add the wells_crews relationship")
     ds = None
+
+
+PLAT_12 = "{6F1C2B7A-0D3E-4A55-9C41-2B8E7D90A112}"
+PLAT_30 = "{A94E5D10-7B62-4C1F-8E03-51D6C7F2B330}"
+
+# names from the layer templates in github.com/Esri/parcel-fabric-pro-addins,
+# types and aliases from "Parcel fabric data model" in the ArcGIS Pro help
+RECORD_FIELDS = [
+    ("CreatedByRecord", "Created By Record", ogr.OFTString),
+    ("RetiredByRecord", "Retired By Record", ogr.OFTString),
+]
+LINE_FIELDS = RECORD_FIELDS + [
+    ("Direction", None, ogr.OFTReal),
+    ("Distance", None, ogr.OFTReal),
+    ("Radius", None, ogr.OFTReal),
+    ("ArcLength", "Arc Length", ogr.OFTReal),
+    ("Radius2", None, ogr.OFTReal),
+    ("COGOType", "COGO Type", ogr.OFTInteger),
+    ("IsCOGOGround", "Is COGO Ground", ogr.OFTInteger),
+    ("Rotation", None, ogr.OFTReal),
+    ("Scale", None, ogr.OFTReal),
+    ("DirectionAccuracy", "Direction Accuracy", ogr.OFTReal),
+    ("DistanceAccuracy", "Distance Accuracy", ogr.OFTReal),
+]
+
+
+def add_parcel_fabric(path):
+    ds = gdal.OpenEx(path, gdal.OF_VECTOR | gdal.OF_UPDATE)
+    utm = osr.SpatialReference()
+    utm.ImportFromEPSG(26919)
+
+    def add_class(name, geometry_type, fields, rows):
+        layer = ds.CreateLayer(
+            name, utm, geometry_type, options=["FEATURE_DATASET=County"]
+        )
+        for field_name, alias, field_type in fields:
+            field = ogr.FieldDefn(field_name, field_type)
+            if field_name in ("GlobalID", "CreatedByRecord", "RetiredByRecord"):
+                field.SetSubType(ogr.OFSTUUID)
+            if alias:
+                field.SetAlternativeName(alias)
+            layer.CreateField(field)
+        for wkt, values in rows:
+            feature = ogr.Feature(layer.GetLayerDefn())
+            for field_name, value in values.items():
+                feature.SetField(field_name, value)
+            feature.SetGeometry(ogr.CreateGeometryFromWkt(wkt))
+            layer.CreateFeature(feature)
+
+    lot = "((500000 5150000,500000 5150100,500100 5150100,500100 5150000,500000 5150000))"
+    add_class(
+        "ParcelFabric_Records",
+        ogr.wkbMultiPolygon,
+        [("Name", None, ogr.OFTString), ("GlobalID", None, ogr.OFTString)],
+        [
+            (f"MULTIPOLYGON ({lot})", {"Name": "Plat 12", "GlobalID": PLAT_12}),
+            (f"MULTIPOLYGON ({lot})", {"Name": "Plat 30", "GlobalID": PLAT_30}),
+        ],
+    )
+    add_class(
+        "Lot",
+        ogr.wkbMultiSurface,
+        [("Name", None, ogr.OFTString)] + RECORD_FIELDS,
+        [
+            (
+                f"MULTIPOLYGON ({lot})",
+                {
+                    "Name": "7",
+                    "CreatedByRecord": PLAT_12,
+                    "RetiredByRecord": PLAT_30,
+                },
+            ),
+            (
+                "CURVEPOLYGON (COMPOUNDCURVE ("
+                "(499950 5150150,499950 5150100,500000 5150100),"
+                "CIRCULARSTRING (500000 5150100,499985.3553391 5150135.3553391,"
+                "499950 5150150)))",
+                {"Name": "8", "CreatedByRecord": PLAT_12},
+            ),
+        ],
+    )
+    ground = {"CreatedByRecord": PLAT_12, "IsCOGOGround": 1, "Scale": 0.9996}
+    add_class(
+        "Lot_Lines",
+        ogr.wkbMultiCurve,
+        LINE_FIELDS,
+        [
+            (
+                "LINESTRING (500000 5150000,500000 5150100)",
+                {**ground, "Direction": 0.0, "Distance": 100.04},
+            ),
+            # ArcGIS stores the radius of a curve to the left as a negative
+            # number and leaves Distance null on every circular arc
+            (
+                "CIRCULARSTRING (500000 5150100,499985.3553391 5150135.3553391,"
+                "499950 5150150)",
+                {
+                    **ground,
+                    "Direction": 315.0,
+                    "Radius": -50.02,
+                    "ArcLength": 78.5712,
+                },
+            ),
+        ],
+    )
+    ds = None
+
+
+# Esri does not document what a fabric's definition has beyond the elements
+# every dataset has, and Describe gives the type name DEParcelDataset
+PARCEL_FABRIC = (
+    '<?xml version="1.0" encoding="UTF-8"?>'
+    '<typens:DEParcelDataset xmlns:typens="http://www.esri.com/schemas/ArcGIS/10.8">'
+    "<CatalogPath>\\County\\ParcelFabric</CatalogPath>"
+    "<Name>ParcelFabric</Name><DatasetType>esriDTParcelDataset</DatasetType>"
+    "</typens:DEParcelDataset>"
+)
 
 
 # GDAL cannot write Esri subtypes, an annotation class or a topology, and it
@@ -531,6 +652,8 @@ def patch_definitions(path):
     # verne reads the kind from the definition, so any well-formed GUID does here
     any_type = "{B7E2E7A5-1C1D-4E3C-9D8B-3A5A6E7C8D90}"
     add_item(items, "Water_Network", any_type, UTILITY_NETWORK)
+    if "Lot_Lines" in uuids:
+        add_item(items, "ParcelFabric", any_type, PARCEL_FABRIC)
     ds = None
 
 
@@ -583,4 +706,5 @@ if __name__ == "__main__":
         sys.argv[1],
         breaking_rows="--breaking-rows" in sys.argv[2:],
         many_to_many="--many-to-many" in sys.argv[2:],
+        parcel_fabric="--parcel-fabric" in sys.argv[2:],
     )

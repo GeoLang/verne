@@ -81,6 +81,13 @@ pub struct CatalogItem {
     /// Root element of the definition, which is how the catalogue says what
     /// kind of item this is.
     pub kind: String,
+    pub feature_dataset: Option<String>,
+}
+
+impl CatalogItem {
+    pub fn is_parcel_fabric(&self) -> bool {
+        self.kind == "DEParcelDataset"
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -400,7 +407,8 @@ fn catalog(geodatabase: &Geodatabase, inventoried: &[&str]) -> Vec<CatalogItem> 
         .items()
         .iter()
         .filter_map(|item| {
-            let kind = definition::root_element(item.definition.as_deref()?)?;
+            let xml = item.definition.as_deref()?;
+            let kind = definition::root_element(xml)?;
             if INTERPRETED_ROOTS.contains(&kind.as_str())
                 || inventoried.contains(&item.name.as_str())
             {
@@ -409,6 +417,7 @@ fn catalog(geodatabase: &Geodatabase, inventoried: &[&str]) -> Vec<CatalogItem> 
             Some(CatalogItem {
                 name: item.name.clone(),
                 kind,
+                feature_dataset: definition::parse(xml).feature_dataset().map(str::to_string),
             })
         })
         .collect()

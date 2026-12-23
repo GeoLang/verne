@@ -91,21 +91,21 @@ source verne failed to read does not look like an empty one.
 Inventoried: feature classes and tables with their fields, aliases and domain
 bindings, the system and `__ATTACH` tables, feature datasets, coded and range
 domains, subtypes, relationship classes, attribute rules, topologies and their
-rules, attachments, annotation and dimension classes, layer metadata records,
-and every catalogue item geoplumb reads no definition for.
+rules, parcel fabrics, attachments, annotation and dimension classes, layer
+metadata records, and every catalogue item geoplumb reads no definition for.
 
 geoplumb does not model subtypes, attribute rules or topologies, so verne reads
 them from the definition XML in the catalogue.
 It also does not model annotation text and symbology, geometric and utility
-networks, parcel fabrics, terrains, mosaic datasets, relationship rules or
+networks, terrains, mosaic datasets, relationship rules or
 contingent values. Verne names those from the catalogue and carries nothing of
 them.
 
 The adapter's tests need GDAL's python bindings (`python3-gdal`).
 `crates/verne-gdb/tests/fixture.py` builds the test
 geodatabases at test time. GDAL cannot write Esri subtypes, attribute rules, an
-annotation class or a topology, so the fixture writes those parts as definition
-XML straight into the catalogue.
+annotation class, a topology or a parcel fabric, so the fixture writes those
+parts as definition XML straight into the catalogue.
 
 ### Attribute rules
 
@@ -155,6 +155,25 @@ Every other rule is unsupported. So is a rule with a recorded error or
 exception, and every rule of a topology that has dirty areas, since ptolemy
 creates a rule only over data that keeps it. The row gives the counts. The
 `T_<id>_*` error classes are not extracted and have no rows.
+
+### Parcel fabrics
+
+The classes of an ArcGIS Pro parcel fabric load as ordinary datasets. A line
+class keeps its COGO fields, `Direction`, `Distance`, `Radius`, `ArcLength` and
+`Radius2`, and the other fields ArcGIS adds, such as `IsCOGOGround`, `Scale` and
+`Rotation`. `CreatedByRecord` and `RetiredByRecord` are text with the GlobalID of
+a record.
+
+The fabric is one row, approximated. It names the classes in the fabric's feature
+dataset that have a `CreatedByRecord` field, and lists what is lost: building
+parcels from lines, hiding historic parcels, the parcel types and fabric version,
+and the least squares adjustment. Esri does not document the XML of a fabric's
+definition, so verne reads only its name and feature dataset. The fabric's
+topology and attribute rules have rows of their own. An ArcMap parcel fabric is
+named and nothing more.
+
+Curved lines and boundaries load as straight segments, see
+[Curves](#curves).
 
 ### What a plain conversion loses
 
@@ -622,6 +641,25 @@ A class that cannot be reprojected, because it has no spatial reference or
 projicio knows no operation for the pair, has its features skipped for the load. Its
 dataset, schema, domains and subtypes are still created, the features stay in
 the GeoPackage, and the log gives the reason.
+
+### Curves
+
+ptolemy takes no curves, so each arc of a geodatabase becomes straight segments
+at most 1 cm from it. The ends of an arc do not move, and an arc shared by two
+features gets the same vertices in both. The log has the number of rows with
+curves per class. The GeoPackage keeps the curves.
+
+- Arcs are made straight before the transformation, because an arc in one
+  reference is not an arc in another. The original geometry sent to ptolemy has
+  the same straight segments, since ptolemy cannot transform or split a curve.
+- The centimetre is converted to the unit of the class's reference, such as feet.
+  In a geographic reference it is the angle that is 1 cm long on the equator, at
+  every latitude, so features at different latitudes agree on a shared arc.
+- An arc that needs more than 100,000 segments is not converted. Its row is
+  written with an empty geometry and counted in the log.
+- Bezier curves and elliptic arcs are not kept within 1 cm. geoplumb reads them as
+  straight segments the way GDAL does, elliptic arcs at one vertex per 4 degrees,
+  and the GeoPackage has those segments too.
 
 ## Tests and the demo
 

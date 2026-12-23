@@ -11,6 +11,10 @@ use verne_gdb::GdbSource;
 /// Build the fixture with the GDAL python bindings. The tests read what GDAL
 /// wrote, so nothing here can claim a capability GDAL's writer does not have.
 fn fixture(dir: &Path) -> PathBuf {
+    fixture_with(dir, &[])
+}
+
+fn fixture_with(dir: &Path, options: &[&str]) -> PathBuf {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixture.py");
@@ -18,6 +22,7 @@ fn fixture(dir: &Path) -> PathBuf {
     let out = Command::new("python3")
         .arg(&script)
         .arg(&path)
+        .args(options)
         .output()
         .expect("python3 runs; the fixture needs the GDAL python bindings");
     assert!(
@@ -483,4 +488,25 @@ fn a_topology_has_a_row_and_each_of_its_rules_has_one() {
         !items.iter().any(|item| item.location.starts_with("T_1_")),
         "{items:#?}"
     );
+}
+
+#[test]
+fn a_parcel_fabric_names_its_classes_and_what_it_lost() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let items = inventory(&fixture_with(dir.path(), &["--parcel-fabric"]));
+
+    let fabric = only_matching(&items, ItemKind::DataModel, "parcel fabric");
+    assert_eq!(fabric.location, "ParcelFabric");
+    assert_eq!(fabric.detail, "parcel fabric over Lot, Lot_Lines");
+    assert_eq!(fabric.verdict.outcome(), Outcome::Approximated);
+    let shortfall = fabric.verdict.shortfall();
+    for lost in [
+        "does not build parcels",
+        "historic parcels show",
+        "parcel types",
+        "least squares",
+        "(Direction, Distance, Radius, ArcLength, Radius2) of Lot_Lines load as numbers",
+    ] {
+        assert!(shortfall.contains(lost), "{lost}: {shortfall}");
+    }
 }
